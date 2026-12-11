@@ -107,6 +107,7 @@ func Run(ctx context.Context, c control.Config, version string) error {
 	defer configTick.Stop()
 	reportTick := time.NewTicker(3 * time.Second)
 	defer reportTick.Stop()
+	go d.reportWebsites(ctx)
 	watchTick := time.NewTicker(time.Second)
 	defer watchTick.Stop()
 	syncConfig := func() {
@@ -161,6 +162,28 @@ func Run(ctx context.Context, c control.Config, version string) error {
 			s := d.engine.Snapshot()
 			if !s.ValidUntil.IsZero() && !s.ValidUntil.After(time.Now()) {
 				d.tracker.CloseInbound(0)
+			}
+		}
+	}
+}
+
+func (d *Daemon) reportWebsites(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			batch := d.tracker.WebsiteBatch()
+			if len(batch) == 0 {
+				continue
+			}
+			input := struct {
+				Events []wire.WebsiteEvent `json:"events"`
+			}{Events: batch}
+			if err := d.client.Do(ctx, "POST", "/api/agent/website-audit", input, nil); err == nil {
+				d.tracker.AckWebsiteBatch(batch)
 			}
 		}
 	}

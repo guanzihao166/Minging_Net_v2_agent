@@ -84,7 +84,7 @@ func (e *Engine) Apply(s wire.Snapshot) error {
 		if len(in.Users) == 0 {
 			continue
 		}
-		core, raw, err := Plan(in, e.tlsDirectory)
+		core, raw, err := plan(in, e.tlsDirectory, s.WebsitePolicy.Active())
 		if err != nil {
 			return fmt.Errorf("inbound %d rejected: %w", in.ID, err)
 		}

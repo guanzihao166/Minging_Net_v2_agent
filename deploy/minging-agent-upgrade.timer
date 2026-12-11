@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a scheduled Minging Agent release
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=45s
+RandomizedDelaySec=15s
+
+[Install]
+WantedBy=timers.target

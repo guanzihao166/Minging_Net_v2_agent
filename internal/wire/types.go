@@ -97,12 +97,13 @@ type Inbound struct {
 	Users      []User       `json:"users"`
 }
 type Snapshot struct {
-	ProtocolVersion int       `json:"protocol_version"`
-	ServerID        int64     `json:"server_id"`
-	Revision        string    `json:"revision"`
-	IssuedAt        time.Time `json:"issued_at"`
-	ValidUntil      time.Time `json:"valid_until"`
-	Inbounds        []Inbound `json:"inbounds"`
+	ProtocolVersion int            `json:"protocol_version"`
+	ServerID        int64          `json:"server_id"`
+	Revision        string         `json:"revision"`
+	IssuedAt        time.Time      `json:"issued_at"`
+	ValidUntil      time.Time      `json:"valid_until"`
+	Inbounds        []Inbound      `json:"inbounds"`
+	WebsitePolicy   *WebsitePolicy `json:"website_policy,omitempty"`
 }
 type Lease struct {
 	ID        string `json:"id"`

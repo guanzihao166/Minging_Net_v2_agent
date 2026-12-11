@@ -1,0 +1,13 @@
+[Unit]
+Description=Check for a scheduled Minging Agent release
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true
+TimeoutStartSec=12min
+ExecStart=/opt/minging-agent/current/minging-agent --upgrade-check

@@ -26,16 +26,18 @@ type Controller interface {
 	Grant(context.Context, wire.GrantRequest) (wire.Grant, error)
 }
 type Tracker struct {
-	mu       sync.RWMutex
-	ctx      context.Context
-	client   Controller
-	store    *journal.Store
-	snapshot wire.Snapshot
-	flows    map[string]*flow
-	failed   atomic.Bool
-	stopping atomic.Bool
-	workMu   sync.Mutex
-	work     sync.WaitGroup
+	mu            sync.RWMutex
+	ctx           context.Context
+	client        Controller
+	store         *journal.Store
+	snapshot      wire.Snapshot
+	flows         map[string]*flow
+	failed        atomic.Bool
+	stopping      atomic.Bool
+	workMu        sync.Mutex
+	work          sync.WaitGroup
+	websiteMu     sync.Mutex
+	websiteEvents map[string]wire.WebsiteEvent
 }
 type flow struct {
 	tracker        *Tracker
@@ -57,7 +59,7 @@ type flow struct {
 }
 
 func New(ctx context.Context, c Controller, s *journal.Store) *Tracker {
-	return &Tracker{ctx: ctx, client: c, store: s, flows: map[string]*flow{}}
+	return &Tracker{ctx: ctx, client: c, store: s, flows: map[string]*flow{}, websiteEvents: make(map[string]wire.WebsiteEvent)}
 }
 func (t *Tracker) begin() bool {
 	t.workMu.Lock()
@@ -541,6 +543,11 @@ func (c *meteredPacket) ReadPacket(b *buf.Buffer) (M.Socksaddr, error) {
 	}
 	if e != nil {
 		return d, e
+	}
+	if d.IsDomain() && c.WebsiteAction("", d.Fqdn, "udp") != "allow" {
+		b.Reset()
+		c.f.close()
+		return d, net.ErrClosed
 	}
 	n := b.Len()
 	g, e := c.f.permit(n)

@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/guanzihao166/Minging_Net_v2_agent/internal/website"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/wire"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/xcore"
 	"net"
@@ -23,15 +24,23 @@ const (
 // VLESS and Trojan run on Xray-core, which implements REALITY, XHTTP, VLESS
 // Encryption and Vision upstream; the remaining protocols use sing-box.
 func Plan(in wire.Inbound, tlsDirectory string) (string, []byte, error) {
+	return plan(in, tlsDirectory, false)
+}
+
+func plan(in wire.Inbound, tlsDirectory string, inspect bool) (string, []byte, error) {
 	if xcore.Supports(in.Protocol) {
-		raw, e := xcore.Build(in, tlsDirectory)
+		raw, e := xcore.BuildWithWebsiteInspection(in, tlsDirectory, inspect)
 		return coreXray, raw, e
 	}
-	raw, e := Build(in, tlsDirectory)
+	raw, e := build(in, tlsDirectory, inspect)
 	return coreSingBox, raw, e
 }
 
 func Build(in wire.Inbound, tlsDirectory string) ([]byte, error) {
+	return build(in, tlsDirectory, false)
+}
+
+func build(in wire.Inbound, tlsDirectory string, inspect bool) ([]byte, error) {
 	if in.ID < 1 || in.Port < 1024 || in.Port > 65535 || net.ParseIP(in.ListenHost) == nil || len(in.Users) > 100000 {
 		return nil, fmt.Errorf("invalid inbound")
 	}
@@ -155,6 +164,13 @@ func Build(in wire.Inbound, tlsDirectory string) ([]byte, error) {
 		return nil, fmt.Errorf("security layer is not available for this protocol")
 	}
 	result := map[string]any{"log": map[string]any{"level": "error", "timestamp": true}, "dns": map[string]any{"servers": []any{map[string]any{"type": "local", "tag": "system"}}}, "outbounds": []any{map[string]any{"type": "direct", "tag": "egress"}}, "route": map[string]any{"default_domain_resolver": "system", "final": "egress", "rules": []any{map[string]any{"network": "icmp", "action": "reject"}, map[string]any{"action": "resolve"}, map[string]any{"ip_is_private": true, "action": "reject"}, map[string]any{"ip_cidr": []string{"0.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8"}, "action": "reject"}}}}
+	if inspect {
+		route := result["route"].(map[string]any)
+		rules := route["rules"].([]any)
+		// Resolve in the guarded egress dialer after checking the requested
+		// hostname. A denied name does not require a working DNS record.
+		route["rules"] = append([]any{rules[0], map[string]any{"action": "sniff", "sniffer": []string{"http", "tls", "quic"}, "timeout": "300ms"}}, rules[2:]...)
+	}
 	if in.Protocol == "wireguard" {
 		result["endpoints"] = []any{map[string]any{"type": "wireguard", "tag": tag, "system": false, "address": []string{"10.0.0.1/32"}, "private_key": in.Secrets.WGPrivateKey, "listen_port": in.Port, "mtu": in.Config.MTU, "peers": users, "workers": 2, "udp_timeout": "30s"}}
 	} else {
@@ -167,6 +183,18 @@ func ValidateSnapshot(s wire.Snapshot, id int64) error {
 		return fmt.Errorf("invalid or expired configuration")
 	}
 	ports := map[int]bool{}
+	if p := s.WebsitePolicy; p != nil {
+		if p.Revision < 1 || len(p.Rules) > 500 {
+			return fmt.Errorf("invalid website policy")
+		}
+		seen := make(map[string]bool, len(p.Rules))
+		for _, r := range p.Rules {
+			if r.Domain == "" || website.Domain(r.Domain) != r.Domain || seen[r.Domain] || (r.Action != "block" && r.Action != "page") {
+				return fmt.Errorf("invalid website rule")
+			}
+			seen[r.Domain] = true
+		}
+	}
 	ids := map[int64]bool{}
 	for _, i := range s.Inbounds {
 		if ports[i.Port] || ids[i.ID] {

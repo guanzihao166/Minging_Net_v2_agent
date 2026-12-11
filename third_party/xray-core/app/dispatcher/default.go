@@ -91,6 +91,9 @@ func (r *cachedReader) Interrupt() {
 	}
 }
 
+// Unwrap preserves link ownership when the Agent interrupts one multiplexed stream.
+func (r *cachedReader) Unwrap() buf.Reader { return r.reader }
+
 // DefaultDispatcher is a default implementation of Dispatcher.
 type DefaultDispatcher struct {
 	ohm    outbound.Manager

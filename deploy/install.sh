@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-origin= host= config= token_file= download_source=auto
+origin= host= config= token_file= download_source=auto expected_version=
 release_base='@@RELEASE_DOWNLOAD_BASE@@'
 phase='检查安装参数'
 say() { printf '\n%s\n' "$*"; }
@@ -13,6 +13,7 @@ while [ "$#" -gt 0 ]; do
   --config) config=$2; shift 2;;
   --download-token-file) token_file=$2; shift 2;;
   --download-source) download_source=$2; shift 2;;
+  --expected-version) expected_version=$2; shift 2;;
   *) echo "Unknown option: $1" >&2; exit 2;;
  esac
 done
@@ -71,11 +72,15 @@ for directory in "$base" /etc/minging-agent /var/lib/minging-agent; do
 done
 mkdir -p "$base/releases"
 chmod 755 "$base" "$base/releases"
+if command -v flock >/dev/null 2>&1; then
+ exec 9>"$base/.install.lock"
+ flock -n 9 || { echo 'Another Agent installation is running.' >&2; exit 1; }
+fi
 work=$(mktemp -d "$base/.install.XXXXXXXX")
 changed=0 success=0 previous=
 service_restart() {
  if [ "$init" = systemd ]; then systemctl daemon-reload; systemctl restart minging-agent
- else rc-service minging-agent restart; fi
+ else rc-service minging-agent restart 9>&-; fi
 }
 cleanup() {
  code=$?
@@ -178,7 +183,12 @@ mkdir "$work/package"
 tar -xzf "$work/$asset" -C "$work/package"
 chmod 755 "$work/package/minging-agent"
 "$work/package/minging-agent" --check-config --config "$config"
-"$work/package/minging-agent" --version
+package_version=$("$work/package/minging-agent" --version)
+printf '%s\n' "$package_version"
+if [ -n "$expected_version" ] && [ "$package_version" != "Minging_Net_v2_agent $expected_version" ]; then
+ echo 'Signed package does not match the queued release.' >&2
+ exit 1
+fi
 if [ -e "$destination" ]; then
  [ ! -L "$destination" ] && [ "$(sha256sum "$destination/minging-agent" | cut -d ' ' -f 1)" = "$(sha256sum "$work/package/minging-agent" | cut -d ' ' -f 1)" ] || { echo 'Existing release does not match signed package.' >&2; exit 1; }
 else mv "$work/package" "$destination"; fi
@@ -226,7 +236,9 @@ changed=1
 if [ -n "$previous" ]; then
  if [ "$init" = systemd ]; then systemctl stop minging-agent; else rc-service minging-agent stop; fi
 fi
-install_private_file "$config" "$config_dir/agent.json"
+if [ "$config" != "$config_dir/agent.json" ]; then
+ install_private_file "$config" "$config_dir/agent.json"
+fi
 rm -f /var/lib/minging-agent/health.json
 ln -sfn "$destination" "$base/current.next"
 mv -Tf "$base/current.next" "$base/current"
@@ -252,6 +264,18 @@ done
  exit 1
 }
 stage 7 '安装完成，主控已确认 Agent 在线'
+if [ -z "$expected_version" ] && [ -f "$destination/agent-install.sh" ]; then
+ if [ "$init" = systemd ]; then
+  install -m 644 "$destination/minging-agent-upgrade.service" /etc/systemd/system/minging-agent-upgrade.service
+  install -m 644 "$destination/minging-agent-upgrade.timer" /etc/systemd/system/minging-agent-upgrade.timer
+  systemctl daemon-reload
+  systemctl enable --now minging-agent-upgrade.timer
+ else
+  install -m 755 "$destination/minging-agent-upgrade.openrc" /etc/init.d/minging-agent-upgrade
+  rc-update add minging-agent-upgrade default
+  rc-service minging-agent-upgrade start 9>&-
+ fi
+fi
 echo 'Minging Agent installed; controller acknowledgement verified.'
 echo 'Configuration: /etc/minging-agent/agent.json (0640); state: /var/lib/minging-agent.'
 echo 'Keep the previous release for rollback. Renew local TLS certificates before expiry.'

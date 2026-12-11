@@ -26,7 +26,9 @@ else:pin.write_bytes(public)
 output=Path(args.output).resolve();output.mkdir(parents=True,exist_ok=True)
 commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
 dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=root,text=True).strip())
-version='0.3.7+'+commit[:12]+('.dirty' if dirty else '')
+if dirty:raise SystemExit('Commit Agent source changes before packaging a release')
+version='0.3.8+'+commit[:12]
+installer=(root/'deploy/install.sh').read_text(encoding='utf-8').replace('@@RELEASE_PUBLIC_KEY@@',public.decode().strip()).replace('@@RELEASE_DOWNLOAD_BASE@@','https://github.com/guanzihao166/Minging_Net_v2_agent/releases/download/v'+version.split('+',1)[0])
 stamp=int(subprocess.check_output(['git','show','-s','--format=%ct','HEAD'],cwd=root,text=True).strip())
 def archive(path,items):
  with path.open('wb') as target,gzip.GzipFile(fileobj=target,mode='wb',mtime=0) as zipped,tarfile.open(fileobj=zipped,mode='w') as bundle:
@@ -39,7 +41,8 @@ for arch in ['amd64','arm64']:
  binary.parent.mkdir(parents=True,exist_ok=True)
  subprocess.run(['go','build','-mod=vendor','-buildvcs=false','-tags','with_gvisor','-trimpath','-ldflags','-s -w -X main.version='+version,'-o',str(binary),'./cmd/agent'],cwd=root,env={**os.environ,'GOOS':'linux','GOARCH':arch,'CGO_ENABLED':'0'},check=True)
  items=[('minging-agent',binary.read_bytes(),0o755),('LICENSE',(root/'LICENSE').read_bytes(),0o644),('README.md',(root/'README.md').read_bytes(),0o644)]
- for name in ['minging-agent.service','minging-agent.openrc']:items.append((name,(root/'deploy'/name).read_bytes().replace(b'\r\n',b'\n'),0o644))
+ for name in ['minging-agent.service','minging-agent.openrc','minging-agent-upgrade.service','minging-agent-upgrade.timer','minging-agent-upgrade.openrc']:items.append((name,(root/'deploy'/name).read_bytes().replace(b'\r\n',b'\n'),0o644))
+ items.append(('agent-install.sh',installer.encode(),0o644))
  archive(output/('minging-agent-linux-'+arch+'.tar.gz'),items)
 source=[]
 for folder in ['cmd','internal','deploy','scripts','third_party','vendor']:
@@ -52,7 +55,7 @@ archive(output/'minging-agent-source.tar.gz',source)
 checksums=''.join(hashlib.sha256(path.read_bytes()).hexdigest()+'  '+path.name+'\n' for path in sorted(output.glob('minging-agent-*.tar.gz'))).encode()
 (output/'SHA256SUMS').write_bytes(checksums)
 (output/'SHA256SUMS.sig').write_bytes(private.sign(checksums,padding.PKCS1v15(),hashes.SHA256()))
-script=(root/'deploy/install.sh').read_text(encoding='utf-8').replace('@@RELEASE_PUBLIC_KEY@@',public.decode().strip()).replace('@@RELEASE_DOWNLOAD_BASE@@','https://github.com/guanzihao166/Minging_Net_v2_agent/releases/download/v'+version.split('+',1)[0])
-(output/'agent-install.sh').write_text(script,encoding='utf-8',newline='\n')
+(output/'agent-install.sh').write_text(installer,encoding='utf-8',newline='\n')
+(output/'RELEASE.json').write_text(json.dumps({'version':version,'commit':commit})+'\n',encoding='utf-8',newline='\n')
 private.public_key().verify((output/'SHA256SUMS.sig').read_bytes(),checksums,padding.PKCS1v15(),hashes.SHA256())
 print(json.dumps({'version':version,'corresponding_source':'included with vendored dependencies','files':[{'name':p.name,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted(output.iterdir()) if p.is_file()]},indent=2))

@@ -18,6 +18,7 @@ func main() {
 	show := flag.Bool("version", false, "print version")
 	check := flag.Bool("check-config", false, "validate configuration without starting services")
 	status := flag.Bool("status", false, "verify a recent healthy controller acknowledgement")
+	upgrade := flag.Bool("upgrade-check", false, "process a queued signed release as root")
 	flag.Parse()
 	if *show {
 		fmt.Println("Minging_Net_v2_agent " + version)
@@ -42,6 +43,13 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *upgrade {
+		if err := daemon.CheckUpgrade(ctx, c, version); err != nil {
+			slog.Error("agent upgrade failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if e = daemon.Run(ctx, c, version); e != nil {
 		slog.Error("agent stopped", "error", e)
 		os.Exit(1)

@@ -9,9 +9,11 @@ import (
 
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/egress"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/meter"
+	"github.com/guanzihao166/Minging_Net_v2_agent/internal/website"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/features/outbound"
@@ -75,18 +77,14 @@ func (h *meteredOutbound) Dispatch(ctx context.Context, link *transport.Link) {
 		abort(link)
 		return
 	}
-	resolved, e := address(ctx, target.Address, h.allowPrivate)
-	if e != nil {
-		abort(link)
-		return
-	}
-	target.Address = resolved
-	ob.Target = target
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// A piped link belongs to one stream (VMess, Trojan, mux sub-streams) and is
 	// interruptible; a direct VLESS link owns its connection, which must close.
 	_, piped := link.Reader.(*pipe.Reader)
+	if wrapped, ok := link.Reader.(interface{ Unwrap() buf.Reader }); ok {
+		_, piped = wrapped.Unwrap().(*pipe.Reader)
+	}
 	stop := closer(func() {
 		cancel()
 		abort(link)
@@ -98,6 +96,43 @@ func (h *meteredOutbound) Dispatch(ctx context.Context, link *transport.Link) {
 	if in.Source.IsValid() && in.Source.Address.Family().IsIP() {
 		source, _ = netip.AddrFromSlice(in.Source.Address.IP())
 	}
+	protocol := ""
+	if content := session.ContentFromContext(ctx); content != nil {
+		protocol = content.Protocol
+	}
+	if target.Network == xnet.Network_UDP {
+		protocol = "udp"
+	} else {
+		protocol = website.PageProtocol(protocol, uint16(target.Port))
+	}
+	var observed string
+	if ob.RouteTarget.IsValid() && ob.RouteTarget.Address.Family().IsDomain() {
+		observed = ob.RouteTarget.Address.Domain()
+	}
+	switch h.tracker.InspectWebsite(in.Tag, in.User.Email, source, observed, target.Address.String(), protocol) {
+	case "block":
+		stop.Close()
+		return
+	case "page":
+		// The link already holds the sniffed bytes. A timeout interrupts the
+		// Xray link because its net.Conn adapter does not implement deadlines.
+		timer := time.AfterFunc(3*time.Second, func() { stop.Close() })
+		c := cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), cnc.ConnectionOutputMulti(link.Reader))
+		if website.WritePage(ctx, c, protocol) == nil && timer.Stop() {
+			_ = common.Close(link.Writer)
+		} else {
+			timer.Stop()
+			stop.Close()
+		}
+		return
+	}
+	resolved, e := address(ctx, target.Address, h.allowPrivate)
+	if e != nil {
+		abort(link)
+		return
+	}
+	target.Address = resolved
+	ob.Target = target
 	flow, e := h.tracker.Admit(ctx, stop, in.Tag, in.User.Email, source)
 	if e != nil {
 		abort(link)
@@ -105,7 +140,7 @@ func (h *meteredOutbound) Dispatch(ctx context.Context, link *transport.Link) {
 	}
 	defer flow.Close()
 	udp := target.Network == xnet.Network_UDP
-	reader := &meteredReader{reader: link.Reader, flow: flow, tracker: h.tracker, udp: udp, ctx: ctx, allowPrivate: h.allowPrivate, resolved: map[string]xnet.Address{}}
+	reader := &meteredReader{reader: link.Reader, flow: flow, tracker: h.tracker, udp: udp, ctx: ctx, allowPrivate: h.allowPrivate, resolved: map[string]xnet.Address{}, inbound: in.Tag, user: in.User.Email, source: source}
 	writer := &meteredWriter{writer: link.Writer, flow: flow, tracker: h.tracker, udp: udp}
 	if !piped && in.Conn != nil {
 		writer.deadline = in.Conn.SetWriteDeadline
@@ -125,6 +160,9 @@ type meteredReader struct {
 	pending      buf.MultiBuffer
 	pendingErr   error
 	resolved     map[string]xnet.Address
+	inbound      string
+	user         string
+	source       netip.Addr
 }
 
 func (r *meteredReader) fail(e error) (buf.MultiBuffer, error) {
@@ -140,6 +178,9 @@ func (r *meteredReader) permitted(b *buf.Buffer) bool {
 	}
 	if b.UDP.Address.Family().IsDomain() {
 		name := b.UDP.Address.Domain()
+		if r.tracker.InspectWebsite(r.inbound, r.user, r.source, "", name, "udp") != "allow" {
+			return false
+		}
 		a, ok := r.resolved[name]
 		if !ok {
 			var e error

@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/egress"
+	"github.com/guanzihao166/Minging_Net_v2_agent/internal/website"
 	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 	"net"
 )
 
@@ -14,11 +16,47 @@ type egressTestKey struct{}
 type meteredDirect struct {
 	adapter.Outbound
 	life         adapter.Lifecycle
+	connections  adapter.ConnectionManager
 	allowPrivate bool
 }
 
 func (d *meteredDirect) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	return d.life.Start(stage, scope)
+}
+
+type inspectedFlow interface {
+	WebsiteAction(observed, target, protocol string) string
+}
+
+func (d *meteredDirect) NewConnection(ctx context.Context, conn net.Conn, m adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if flow, ok := conn.(inspectedFlow); ok {
+		protocol := website.PageProtocol(m.Protocol, m.Destination.Port)
+		switch flow.WebsiteAction(m.Domain, m.Destination.Fqdn, protocol) {
+		case "page":
+			if err := N.ReportHandshakeSuccess(conn); err != nil {
+				N.CloseOnHandshakeFailure(conn, onClose, err)
+				return
+			}
+			err := website.WritePage(ctx, conn, protocol)
+			conn.Close()
+			if onClose != nil {
+				onClose(err)
+			}
+			return
+		case "block":
+			N.CloseOnHandshakeFailure(conn, onClose, net.ErrClosed)
+			return
+		}
+	}
+	d.connections.NewConnection(ctx, d, conn, m, onClose)
+}
+
+func (d *meteredDirect) NewPacketConnection(ctx context.Context, conn N.PacketConn, m adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if flow, ok := conn.(inspectedFlow); ok && flow.WebsiteAction(m.Domain, m.Destination.Fqdn, "udp") != "allow" {
+		N.CloseOnHandshakeFailure(conn, onClose, net.ErrClosed)
+		return
+	}
+	d.connections.NewPacketConnection(ctx, d, conn, m, onClose)
 }
 func resolveDestination(ctx context.Context, d M.Socksaddr, allowPrivate bool) (M.Socksaddr, error) {
 	host := d.Fqdn

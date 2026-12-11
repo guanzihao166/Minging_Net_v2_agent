@@ -1,0 +1,10 @@
+#!/sbin/openrc-run
+name="Minging Agent updater"
+description="Checks for scheduled signed releases"
+supervisor="supervise-daemon"
+command="/bin/sh"
+command_args="-c 'while sleep 45; do /opt/minging-agent/current/minging-agent --upgrade-check; done'"
+pidfile="/run/minging-agent-upgrade.pid"
+output_logger="logger -t minging-agent-upgrade"
+error_logger="logger -t minging-agent-upgrade"
+depend() { need net; }

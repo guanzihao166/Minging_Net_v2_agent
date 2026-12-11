@@ -81,6 +81,10 @@ func pemLines(s string) []string {
 // Build renders one inbound as a complete Xray JSON configuration without
 // outbounds; the runtime attaches the metered egress handler itself.
 func Build(in wire.Inbound, tlsDirectory string) ([]byte, error) {
+	return BuildWithWebsiteInspection(in, tlsDirectory, false)
+}
+
+func BuildWithWebsiteInspection(in wire.Inbound, tlsDirectory string, inspect bool) ([]byte, error) {
 	if !Supports(in.Protocol) {
 		return nil, fmt.Errorf("unsupported protocol")
 	}
@@ -283,6 +287,9 @@ func Build(in wire.Inbound, tlsDirectory string) ([]byte, error) {
 		stream["realitySettings"] = r
 	}
 	inbound := map[string]any{"tag": tag, "listen": in.ListenHost, "port": in.Port, "protocol": in.Protocol, "settings": settings, "streamSettings": stream}
+	if inspect {
+		inbound["sniffing"] = map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}, "routeOnly": true}
+	}
 	level := map[string]any{"handshake": 4, "connIdle": 300, "uplinkOnly": 1, "downlinkOnly": 1, "bufferSize": 64}
 	document := map[string]any{"policy": map[string]any{"levels": map[string]any{"0": level}}, "inbounds": []any{inbound}, "outbounds": []any{}}
 	if guard != nil {

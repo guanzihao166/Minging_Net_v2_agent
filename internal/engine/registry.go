@@ -20,6 +20,7 @@ import (
 	"github.com/sagernet/sing-box/protocol/tuic"
 	"github.com/sagernet/sing-box/protocol/vmess"
 	"github.com/sagernet/sing-box/protocol/wireguard"
+	"github.com/sagernet/sing/service"
 )
 
 // The ordinary user-space connection path is mandatory: the WireGuard fast
@@ -39,7 +40,7 @@ func coreContext(ctx context.Context) context.Context {
 			return nil, e
 		}
 		allowPrivate, _ := ctx.Value(egressTestKey{}).(bool)
-		return &meteredDirect{Outbound: d, life: d.(adapter.Lifecycle), allowPrivate: allowPrivate}, nil
+		return &meteredDirect{Outbound: d, life: d.(adapter.Lifecycle), connections: service.FromContext[adapter.ConnectionManager](ctx), allowPrivate: allowPrivate}, nil
 	})
 	er := endpoint.NewRegistry()
 	wireguard.RegisterEndpoint(er)
