@@ -179,6 +179,11 @@ func TestMihomoInterop(t *testing.T) {
 			return map[string]any{"type": "anytls", "server": "127.0.0.1", "port": in.Port, "password": in.Users[0].Credential.Password, "udp": true, "sni": "localhost", "skip-cert-verify": true, "client-fingerprint": "chrome"}
 		}, false},
 	}
+	for _, transport := range []string{"tcp", "udp"} {
+		cases = append(cases, interop{"mieru-" + transport, "mieru", func(_ *testing.T, in *wire.Inbound) { in.Config.TLS = false; in.Config.Transport = transport }, func(in wire.Inbound) map[string]any {
+			return map[string]any{"type": "mieru", "server": in.ListenHost, "port": in.Port, "username": fmt.Sprint(in.Users[0].ID), "password": in.Users[0].Credential.Password, "transport": strings.ToUpper(in.Config.Transport), "udp": true}
+		}, false})
+	}
 	proxies, listeners := []any{}, []any{}
 	ports := map[string]int{}
 	for _, c := range cases {

@@ -4,10 +4,12 @@
 
 ## 协议与控制
 
-两套协议核心按入站选择，共用同一计量、租约与出口策略：
+三套协议核心按入站选择，共用同一计量、租约与出口策略：
 
 - **Xray-core v26.11.9**（VLESS、Trojan）：安全层 TLS / REALITY（含可选 ML-DSA-65 签名）/ none（仅限已启用 VLESS Encryption）；传输 RAW、XHTTP（auto / packet-up / stream-up / stream-one 及 extra）、WebSocket、gRPC、HTTPUpgrade；VLESS Encryption `mlkem768x25519plus`（native / xorpub / random，X25519 或 ML-KEM-768 认证）；流控 `xtls-rprx-vision`。REALITY 仅组合 RAW / XHTTP / gRPC，XHTTP 仅用于 VLESS。
 - **sing-box v1.14.4**：VMess（RAW / WebSocket / gRPC，可选 TLS）、Shadowsocks 2022（AES-128 / AES-256 多用户）、WireGuard（用户态）、Hysteria 2（Salamander 混淆、可选 HTTPS 伪装站）、TUIC v5、AnyTLS。
+
+- **Mihomo v1.19.34** 处理 Mieru 入站，支持 TCP 和 UDP 传输。认证后的流和数据报携带同一主控用户 ID，进入共享的计量、限速、域名审计和出口策略。
 
 0.3.3 新增按入站配置“仅开启 X25519”（`reality_x25519_only`）：接受经典 X25519 ClientHello，并强制使用普通 X25519 交换；同时关闭该入站 ML-DSA-65 与 VLESS 后量子加密。未开启时保持上游混合交换要求。补丁源码及上游版本保存在 `third_party/reality` 和 `third_party/xray-core`，随对应源码包分发。
 

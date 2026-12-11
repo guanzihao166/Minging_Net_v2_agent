@@ -251,7 +251,7 @@ func meteredServer(t *testing.T, in wire.Inbound, controller meter.Controller) (
 	if e != nil {
 		t.Fatal(e)
 	}
-	if core == coreSingBox {
+	if core != coreXray {
 		// The sing-box route keeps its private-IP rules; lift them for loopback.
 		var config map[string]any
 		json.Unmarshal(raw, &config)

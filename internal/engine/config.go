@@ -16,13 +16,15 @@ import (
 
 // Core names select the protocol implementation serving an inbound.
 const (
+	coreMihomo  = "mihomo"
 	coreSingBox = "sing-box"
 	coreXray    = "xray"
 )
 
 // Plan selects the core for an inbound and renders its configuration.
 // VLESS and Trojan run on Xray-core, which implements REALITY, XHTTP, VLESS
-// Encryption and Vision upstream; the remaining protocols use sing-box.
+// Encryption and Vision upstream. Mieru uses the Mihomo handler on the shared
+// sing-box router. Other protocols use native sing-box inbounds.
 func Plan(in wire.Inbound, tlsDirectory string) (string, []byte, error) {
 	return plan(in, tlsDirectory, false)
 }
@@ -33,6 +35,9 @@ func plan(in wire.Inbound, tlsDirectory string, inspect bool) (string, []byte, e
 		return coreXray, raw, e
 	}
 	raw, e := build(in, tlsDirectory, inspect)
+	if in.Protocol == "mieru" {
+		return coreMihomo, raw, e
+	}
 	return coreSingBox, raw, e
 }
 
@@ -62,6 +67,11 @@ func build(in wire.Inbound, tlsDirectory string, inspect bool) ([]byte, error) {
 			v["uuid"] = c.UUID
 		case "ss2022":
 			v["password"] = c.SSKey
+		case "mieru":
+			if c.Username != "" && c.Username != strconv.FormatInt(u.ID, 10) {
+				return nil, fmt.Errorf("Mieru credential does not match user ID")
+			}
+			fallthrough
 		case "hy2", "anytls":
 			if c.Password == "" {
 				return nil, fmt.Errorf("missing password")
@@ -81,6 +91,19 @@ func build(in wire.Inbound, tlsDirectory string, inspect bool) ([]byte, error) {
 	switch in.Protocol {
 	case "vmess":
 		inbound["type"] = "vmess"
+	case "mieru":
+		if in.Config.EffectiveSecurity() != "none" {
+			return nil, fmt.Errorf("invalid mieru security")
+		}
+		transport := in.Config.Transport
+		if transport == "" {
+			transport = "tcp"
+		}
+		if transport != "tcp" && transport != "udp" {
+			return nil, fmt.Errorf("invalid mieru transport")
+		}
+		inbound["type"], inbound["transport"] = "mieru", transport
+		delete(inbound, "udp_timeout")
 	case "anytls":
 		inbound["type"] = "anytls"
 		if len(in.Config.PaddingScheme) > 0 {
@@ -143,6 +166,10 @@ func build(in wire.Inbound, tlsDirectory string, inspect bool) ([]byte, error) {
 	}
 	switch t := in.Config.Transport; t {
 	case "", "tcp", "raw":
+	case "udp":
+		if in.Protocol != "mieru" {
+			return nil, fmt.Errorf("unsupported udp transport")
+		}
 	case "ws", "grpc":
 		// HTTPUpgrade is served by Xray only: Xray 26 clients send WebSocket key
 		// headers that sing-box's HTTPUpgrade server rejects.

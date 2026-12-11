@@ -27,7 +27,7 @@ output=Path(args.output).resolve();output.mkdir(parents=True,exist_ok=True)
 commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
 dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=root,text=True).strip())
 if dirty:raise SystemExit('Commit Agent source changes before packaging a release')
-version='0.3.8+'+commit[:12]
+version='0.3.9+'+commit[:12]
 installer=(root/'deploy/install.sh').read_text(encoding='utf-8').replace('@@RELEASE_PUBLIC_KEY@@',public.decode().strip()).replace('@@RELEASE_DOWNLOAD_BASE@@','https://github.com/guanzihao166/Minging_Net_v2_agent/releases/download/v'+version.split('+',1)[0])
 stamp=int(subprocess.check_output(['git','show','-s','--format=%ct','HEAD'],cwd=root,text=True).strip())
 def archive(path,items):

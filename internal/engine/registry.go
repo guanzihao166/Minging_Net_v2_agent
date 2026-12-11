@@ -28,6 +28,7 @@ import (
 func coreContext(ctx context.Context) context.Context {
 	// VLESS and Trojan are served by the Xray core (package xcore).
 	ir := inbound.NewRegistry()
+	inbound.Register[mieruOptions](ir, "mieru", newMieru)
 	anytls.RegisterInbound(ir)
 	vmess.RegisterInbound(ir)
 	shadowsocks.RegisterInbound(ir)

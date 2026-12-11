@@ -8,6 +8,7 @@ import (
 const ProtocolVersion = 1
 
 type Credential struct {
+	Username   string `json:"username,omitempty"`
 	UUID       string `json:"uuid,omitempty"`
 	Password   string `json:"password,omitempty"`
 	SSKey      string `json:"ss_key,omitempty"`
