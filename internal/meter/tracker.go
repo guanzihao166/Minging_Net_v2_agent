@@ -534,20 +534,23 @@ func (c *meteredPacket) ReadPacket(b *buf.Buffer) (M.Socksaddr, error) {
 	defer c.readMu.Unlock()
 	var d M.Socksaddr
 	var e error
-	if c.cached != nil {
-		_, e = b.Write(c.cached)
-		d = c.destination
-		c.cached = nil
-	} else {
-		d, e = c.PacketConn.ReadPacket(b)
-	}
-	if e != nil {
-		return d, e
-	}
-	if d.IsDomain() && c.WebsiteAction("", d.Fqdn, "udp") != "allow" {
+	for {
+		if c.cached != nil {
+			_, e = b.Write(c.cached)
+			d = c.destination
+			c.cached = nil
+		} else {
+			d, e = c.PacketConn.ReadPacket(b)
+		}
+		if e != nil {
+			return d, e
+		}
+		if !d.IsDomain() || c.WebsiteAction("", d.Fqdn, "udp") == "allow" {
+			break
+		}
+		// A UDP association can carry datagrams to multiple destinations.
+		// Discard the blocked destination's packet and keep the association.
 		b.Reset()
-		c.f.close()
-		return d, net.ErrClosed
 	}
 	n := b.Len()
 	g, e := c.f.permit(n)
