@@ -10,6 +10,7 @@ type WebsitePolicy struct {
 	Revision     int64         `json:"revision"`
 	AuditEnabled bool          `json:"audit_enabled"`
 	Rules        []WebsiteRule `json:"rules"`
+	PageHTML     string        `json:"page_html,omitempty"`
 }
 
 func (p *WebsitePolicy) Active() bool {

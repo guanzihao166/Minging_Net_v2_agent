@@ -118,7 +118,7 @@ func (h *meteredOutbound) Dispatch(ctx context.Context, link *transport.Link) {
 		// Xray link because its net.Conn adapter does not implement deadlines.
 		timer := time.AfterFunc(3*time.Second, func() { stop.Close() })
 		c := cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), cnc.ConnectionOutputMulti(link.Reader))
-		if website.WritePage(ctx, c, protocol) == nil && timer.Stop() {
+		if website.WritePage(ctx, c, protocol, h.tracker.WebsitePage()) == nil && timer.Stop() {
 			_ = common.Close(link.Writer)
 		} else {
 			timer.Stop()

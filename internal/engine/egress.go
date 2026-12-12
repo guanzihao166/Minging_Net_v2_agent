@@ -37,7 +37,11 @@ func (d *meteredDirect) NewConnection(ctx context.Context, conn net.Conn, m adap
 				N.CloseOnHandshakeFailure(conn, onClose, err)
 				return
 			}
-			err := website.WritePage(ctx, conn, protocol)
+			var html string
+			if notice, ok := conn.(interface{ WebsitePage() string }); ok {
+				html = notice.WebsitePage()
+			}
+			err := website.WritePage(ctx, conn, protocol, html)
 			conn.Close()
 			if onClose != nil {
 				onClose(err)

@@ -211,7 +211,7 @@ func ValidateSnapshot(s wire.Snapshot, id int64) error {
 	}
 	ports := map[int]bool{}
 	if p := s.WebsitePolicy; p != nil {
-		if p.Revision < 1 || len(p.Rules) > 500 {
+		if p.Revision < 1 || len(p.Rules) > 500 || len(p.PageHTML) > 24*1024 {
 			return fmt.Errorf("invalid website policy")
 		}
 		seen := make(map[string]bool, len(p.Rules))

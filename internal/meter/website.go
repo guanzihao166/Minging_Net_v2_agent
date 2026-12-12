@@ -72,6 +72,17 @@ func (t *Tracker) AckWebsiteBatch(events []wire.WebsiteEvent) {
 	}
 }
 
+func (t *Tracker) WebsitePage() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if p := t.snapshot.WebsitePolicy; p != nil {
+		return p.PageHTML
+	}
+	return ""
+}
+
+func (c *meteredConn) WebsitePage() string { return c.f.tracker.WebsitePage() }
+
 func (c *meteredConn) WebsiteAction(observed, target, protocol string) string {
 	return c.f.tracker.inspectWebsite(c.f.lease, observed, target, protocol)
 }

@@ -46,7 +46,7 @@ func TestWebsitePolicyAcrossCores(t *testing.T) {
 			s := wire.Snapshot{
 				ProtocolVersion: 1, ServerID: 1, Revision: strings.Repeat("a", 64),
 				IssuedAt: time.Now(), ValidUntil: time.Now().Add(time.Minute), Inbounds: []wire.Inbound{in},
-				WebsitePolicy: &wire.WebsitePolicy{Revision: 1, AuditEnabled: true, Rules: []wire.WebsiteRule{
+				WebsitePolicy: &wire.WebsitePolicy{Revision: 1, AuditEnabled: true, PageHTML: "<h1>访问受限 · 自定义通知</h1>", Rules: []wire.WebsiteRule{
 					{Domain: "blocked.example", Action: "block"},
 					{Domain: "notice.example", Subdomains: true, Action: "page"},
 				}},
@@ -109,7 +109,7 @@ func verifyWebsiteNotice(t *testing.T, c net.Conn) {
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != 403 || !strings.Contains(string(body), "访问受限") || strings.Contains(string(body), "private-path") {
+	if err != nil || resp.StatusCode != 403 || !strings.Contains(string(body), "访问受限 · 自定义通知") || strings.Contains(string(body), "private-path") || !strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox") {
 		t.Fatalf("unexpected fixed notice: %d %s %v", resp.StatusCode, body, err)
 	}
 }
