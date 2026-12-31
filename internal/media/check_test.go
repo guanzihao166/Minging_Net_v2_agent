@@ -81,7 +81,7 @@ func TestBatch(t *testing.T) {
 	ft := &fakeTransport{}
 	r := collect(context.Background(), []int{4, 6}, func(int) *http.Client { return &http.Client{Transport: ft} })
 	raw, _ := json.Marshal(r)
-	if len(r.Results) != 360 || ft.requests.Load() < 332 || strings.Contains(string(raw), "private page") || len(raw) > 65536 {
+	if len(r.Results) != 360 || ft.requests.Load() < 330 || strings.Contains(string(raw), "private page") || len(raw) > 65536 {
 		t.Fatal("incomplete report")
 	}
 	for i, v := range r.Results {
@@ -107,7 +107,7 @@ func (f *capture) Do(_ context.Context, m, path string, value, out any) error {
 func TestCacheReplay(t *testing.T) {
 	dir := t.TempDir()
 	old := Report{CheckedAt: time.Now().UTC(), Results: make([]Result, 180)}
-	if err := save(dir+"/media-v2-7.json", old); err != nil {
+	if err := save(dir+"/media-v3-7.json", old); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

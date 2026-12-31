@@ -185,6 +185,43 @@ var countries = func() map[string]string {
 	return out
 }()
 
+func locationCountry(name string) string {
+	name = strings.TrimSpace(name)
+	if cc := country(countries[name]); cc != "" {
+		return cc
+	}
+	if cc := country(name); cc != "" && countriesByCode[cc] {
+		return cc
+	}
+	// Only use a terminal country name; a two-letter US state in a
+	// composite label is not an ISO 3166 country.
+	for _, sep := range []string{", ", " · ", " - ", " – ", " — "} {
+		if i := strings.LastIndex(name, sep); i >= 0 {
+			part := strings.TrimSpace(name[i+len(sep):])
+			if cc := country(countries[part]); cc != "" {
+				return cc
+			}
+			switch part {
+			case "USA", "United States of America":
+				return "US"
+			case "UK":
+				return "GB"
+			case "Hong Kong SAR China":
+				return "HK"
+			}
+		}
+	}
+	return ""
+}
+
+var countriesByCode = func() map[string]bool {
+	out := map[string]bool{}
+	for _, v := range countries {
+		out[v] = true
+	}
+	return out
+}()
+
 func googleLocation(s sample) Result {
 	if s.status != 200 {
 		return s.missing()
@@ -212,10 +249,14 @@ func googleLocation(s sample) Result {
 				continue
 			}
 			// Never send arbitrary location names or coordinates to the controller.
-			if code := country(name); code != "" {
+			if code := locationCountry(name); code != "" {
 				return s.info(code)
 			}
-			return s.info(country(countries[name]))
+			// The script prints a locality, not necessarily a country. Never leak
+			// a street, locality or exact coordinates when no region is identifiable.
+			if strings.HasPrefix(source, "SWML_DESCRIPTION_") && strings.TrimSpace(name) != "" {
+				return s.result("info", "", "locality")
+			}
 		}
 	}
 	return s.missing()
@@ -231,13 +272,14 @@ func openAI(c check, get request) Result {
 		return web.deny("")
 	}
 	var partial *sample
+	partialReason := "web_only"
 	if c.ID == "ChatGPT" {
 		ios := get("GET", "https://ios.chat.openai.com/", "mobile")
 		if r := ios.failure(); r.Status != "" {
 			return r
 		}
 		var details struct {
-			CF string `json:"cf_details"`
+			CF json.RawMessage `json:"cf_details"`
 		}
 		_ = json.Unmarshal([]byte(ios.text), &details)
 		switch {
@@ -245,11 +287,19 @@ func openAI(c check, get request) Result {
 			return ios.result("no", "", "blocked")
 		case strings.Contains(ios.text, "unsupported_country_region_territory"):
 			return ios.deny("")
-		case strings.Contains(details.CF, "(1)") || strings.Contains(details.CF, "(2)"):
+		case strings.Contains(string(details.CF), "(1)") || strings.Contains(string(details.CF), "(2)"):
 			if !redirect {
 				return ios.result("no", "", "isp")
 			}
 			partial = &ios
+		case ios.status == 403:
+			// A refusal from the app endpoint alone is not proof that the
+			// country is unsupported. Preserve the web/app distinction.
+			if !redirect {
+				return ios.result("no", "", "blocked")
+			}
+			partial = &ios
+			partialReason = "app_blocked"
 		case ios.status >= 400:
 			return ios.missing()
 		}
@@ -266,7 +316,7 @@ func openAI(c check, get request) Result {
 		cc = country(captureText(trace.text, `(?m)^loc=([A-Z]{2})\r?$`))
 	}
 	if partial != nil {
-		return partial.result("partial", cc, "web_only")
+		return partial.result("partial", cc, partialReason)
 	}
 	return web.yes(cc)
 }
@@ -281,13 +331,29 @@ func copilot(c check, get request) Result {
 	if r := api.failure(); r.Status != "" {
 		return r
 	}
-	switch scalar(document(api.text), "result.value") {
+	doc := document(api.text)
+	switch scalar(doc, "result.value") {
 	case "Success":
 		if api.status == 200 {
 			return api.yes(cc)
 		}
 	case "UnavailableInRegion", "RegionNotSupported":
 		return api.deny(cc)
+	}
+	if obj, ok := doc.(map[string]any); ok && api.status == 200 {
+		if _, hasResult := obj["result"]; hasResult {
+			if chats, hasChats := obj["chats"].([]any); hasChats && len(chats) == 0 {
+				if result, ok := obj["result"].(map[string]any); ok && len(result) == 0 {
+					return api.result("no", cc, "refused")
+				}
+				if obj["result"] == nil {
+					return api.result("unknown", "", "endpoint")
+				}
+			}
+			if scalar(doc, "result.value") != "" {
+				return api.result("no", cc, "refused")
+			}
+		}
 	}
 	return api.missing()
 }
@@ -303,6 +369,17 @@ func tiktok(c check, get request) Result {
 	api := get("POST", tiktokURL, "api")
 	if r := api.failure(); r.Status != "" {
 		return r
+	}
+	// The service may now redirect the region query to /<region>/about.
+	// Inspect this hop without forwarding the POST or following a remote URL.
+	if api.status >= 300 && api.status < 400 {
+		cc := country(captureText(api.location, `^(?:www\.tiktok\.com)?/([a-zA-Z]{2})/(?:about|status|landing)/?$`))
+		if cc == "CN" {
+			return api.result("partial", cc, "douyin")
+		}
+		if cc != "" {
+			return api.deny(cc)
+		}
 	}
 	cc := country(scalar(document(api.text), "data.store_region"))
 	if cc == "" || api.status != 200 {

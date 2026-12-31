@@ -130,7 +130,9 @@ func postBody(target string) (string, string) {
 		return `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`, "application/x-www-form-urlencoded"
 	case daznURL:
 		return `{"LandingPageKey":"generic","Languages":"zh-CN,zh,en","Platform":"web","PlatformAttributes":{},"Manufacturer":"","PromoCode":"","Version":"2"}`, "application/json"
-	case tiktokURL:
+	case "https://webapi.mytv.vn/api/v1/movie/138546/play":
+		return "partition=1", "application/x-www-form-urlencoded"
+	case "https://if.lemino.docomo.ne.jp/v1/user/delivery/watch/ready", tiktokURL:
 		return "", "application/x-www-form-urlencoded"
 	}
 	return "", ""
@@ -155,7 +157,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if content != "" {
 		req.Header.Set("Content-Type", content)
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.12 (regional availability check)")
+	req.Header.Set("User-Agent", "MingingNet/0.3.13 (regional availability check)")
 	lang := "en-US"
 	if stage == "premium" {
 		lang = "en"
@@ -166,6 +168,16 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	}
 	// Capture the first hop even when net/http follows a same-site redirect.
 	clone := *client
+	// DAZN returns different startup responses on HTTP/1.1 and HTTP/2.
+	// Match curl ALPN negotiation without changing DNS or redirect policy.
+	if target == daznURL {
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			cfg := tr.Clone()
+			cfg.ForceAttemptHTTP2 = true
+			clone.Transport = cfg
+			defer cfg.CloseIdleConnections()
+		}
+	}
 	follow := clone.CheckRedirect
 	clone.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		s.redirected = true
@@ -270,7 +282,7 @@ func runDetector(c check, get request) Result {
 		stage = "api"
 	}
 	switch c.ID {
-	case "Gemini_location", "Google", "Dazn":
+	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV":
 		method, stage = "POST", "api"
 	case "Wikipedia_Editable", "BilibiliAnimeNew", "TVBAnywhere", "ABCiView", "BBCiPLAYER", "meWATCH":
 		stage = "api"
@@ -280,7 +292,7 @@ func runDetector(c check, get request) Result {
 		stage = "premium"
 	case "PrimeVideo_Region":
 		stage = "territory"
-	case "iQYI_Region", "Eurosport", "Zee5":
+	case "iQYI_Region", "Eurosport", "Crackle":
 		method, stage = "HEAD", "headers"
 	}
 	return evaluate(c, get(method, c.URL, stage))

@@ -3,6 +3,7 @@ package media
 import (
 	"encoding/json"
 	"encoding/xml"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -48,6 +49,21 @@ func contract(c check, s sample) Result {
 	doc := document(s.text)
 	value := scalar(doc, c.Field)
 	cc := country(scalar(doc, c.Region))
+	if c.ID == "ViuTV" && value == "MISSING_INPUT" {
+		return s.result("unknown", "", "endpoint")
+	}
+	if c.ID == "MyTVSuper" {
+		cc = country(scalar(doc, "country_code"))
+		if value != "" && value != "1" {
+			return s.deny(cc)
+		}
+	}
+	if c.ID == "Lemino" && s.status == 403 && strings.Contains(s.text, "CloudFront") {
+		return s.result("no", "", "blocked")
+	}
+	if c.ID == "MYTV" && value == "500" {
+		return s.result("unknown", "", "http")
+	}
 	if c.ID == "SlingTV" && cc == "" {
 		cc = map[string]string{"HKG": "HK", "USA": "US", "SGP": "SG", "JPN": "JP", "TWN": "TW", "GBR": "GB", "CAN": "CA", "AUS": "AU", "CHN": "CN", "DEU": "DE", "KOR": "KR"}[strings.ToUpper(scalar(doc, "country"))]
 	}
@@ -85,7 +101,11 @@ func compareRegion(c check, s sample) Result {
 	case "Crunchyroll", "CBCGem", "SonyLiv", "NBCTV", "TLCGO":
 		cc = inlineCountry(s.text, c.Field)
 	default:
-		cc = country(scalar(document(s.text), c.Field))
+		value := scalar(document(s.text), c.Field)
+		if c.ID == "NHKPlus" && value == "other" {
+			return s.deny("")
+		}
+		cc = country(value)
 	}
 	if cc == "" {
 		return s.missing()
@@ -153,6 +173,11 @@ func pageSignal(c check, s sample) Result {
 
 func evaluate(c check, s sample) Result {
 	if r := s.failure(); r.Status != "" {
+		// Some upstream checks deliberately classify only a particular HTTP
+		// response. Retain the challenge diagnosis, never infer geo from it.
+		if s.status == 403 && r.Reason == "challenge" && (c.Kind == "http" || c.Kind == "head") && oneOf("403", c.Deny) {
+			return s.result("no", "", "challenge")
+		}
 		return r
 	}
 	switch c.Kind {
@@ -179,7 +204,12 @@ func evaluate(c check, s sample) Result {
 		return hbo(s)
 	case "YouTube_Premium":
 		return premium(s)
-	case "Google", "Gemini_location":
+	case "Google":
+		if s.status == 404 || s.status == 405 {
+			return s.result("invalid", "", "endpoint")
+		}
+		return googleLocation(s)
+	case "Gemini_location":
 		return googleLocation(s)
 	case "Claude":
 		if strings.Contains(s.path+s.location, "unavailable") {
@@ -203,7 +233,25 @@ func evaluate(c check, s sample) Result {
 		return publicPage(c, s)
 	case "iQYI_Region":
 		if s.status < 400 {
-			return s.info(s.cookieRegion("mod"))
+			cc := country(captureText(s.header.Get("X-Custom-Client-IP"), `:([a-zA-Z]{2})\s*$`))
+			if cc == "CN" {
+				return s.result("partial", cc, "mainland")
+			}
+			for _, cookie := range (&http.Response{Header: s.header}).Cookies() {
+				if cookie.Name != "mod" {
+					continue
+				}
+				if cookie.Value == "intl" {
+					return s.deny(cc)
+				}
+				if locale := country(cookie.Value); locale != "" {
+					if cc == "" {
+						cc = locale
+					}
+					return s.yes(cc)
+				}
+			}
+			return s.info(cc)
 		}
 	case "Zee5":
 		if s.status < 400 {
@@ -214,6 +262,9 @@ func evaluate(c check, s sample) Result {
 			return s.info(s.cookieRegion("eurosport_country_code"))
 		}
 	case "Dazn":
+		if strings.Contains(s.text, "Security policy has been breached") || strings.Contains(s.text, "Forbidden") {
+			return s.result("no", "", "blocked")
+		}
 		doc := document(s.text)
 		cc := country(scalar(doc, "Region.GeolocatedCountry"))
 		switch scalar(doc, "Region.isAllowed") {
@@ -309,17 +360,26 @@ func evaluate(c check, s sample) Result {
 			return s.deny("")
 		}
 	case "KBSDomestic", "KBSAmerican":
-		var config map[string]bool
-		if s.status == 200 && embedded(strings.ReplaceAll(s.text, `\"`, `"`), `"ipck"`, &config) {
+		var config map[string]json.RawMessage
+		text := strings.ReplaceAll(s.text, `\"`, `"`)
+		if s.status == 200 && (embedded(text, `ipck = JSON.parse('`, &config) || embedded(text, `"ipck"`, &config)) {
 			if v, ok := config[strings.TrimPrefix(c.ID, "KBS")]; ok {
-				if v {
-					return s.yes("KR")
+				if string(v) != "true" && string(v) != "false" {
+					return s.missing()
+				}
+				if string(v) == "true" {
+					return s.yes("")
 				}
 				return s.deny("")
 			}
 		}
 	case "Molotov":
-		if v, ok := document(s.text).(bool); ok && s.status == 200 {
+		doc := document(s.text)
+		v, ok := doc.(bool)
+		if m, isObj := doc.(map[string]any); isObj {
+			v, ok = m["is_france"].(bool)
+		}
+		if ok && s.status == 200 {
 			if v {
 				return s.yes("FR")
 			}
@@ -329,9 +389,12 @@ func evaluate(c check, s sample) Result {
 		var v struct {
 			Value   string `xml:",chardata"`
 			Allowed string `xml:"allowed"`
+			Flag    struct {
+				Type string `xml:"TYPE,attr"`
+			} `xml:"FLAG"`
 		}
 		if s.status == 200 && xml.Unmarshal([]byte(s.text), &v) == nil {
-			switch strings.TrimSpace(v.Value + v.Allowed) {
+			switch strings.TrimSpace(v.Value + v.Allowed + v.Flag.Type) {
 			case "true":
 				return s.yes("JP")
 			case "false":

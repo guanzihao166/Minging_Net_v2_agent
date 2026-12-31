@@ -27,7 +27,7 @@ func TestComparePublicIPv4(t *testing.T) {
 	}
 	verify()
 	for _, c := range checks {
-		if !strings.Contains(" Netflix DisneyPlus HBOMax YouTube_Premium ChatGPT Gemini_location Google Claude Spotify Dazn TVBAnywhere Steam SlingTV AbemaTV_IPTest BGlobalSEA PrimeVideo_Region Copilot Tiktok ", " "+c.ID+" ") {
+		if !strings.Contains(" Netflix DisneyPlus HBOMax YouTube_Premium ChatGPT Gemini_location Google Claude Spotify Dazn TVBAnywhere Steam SlingTV AbemaTV_IPTest BGlobalSEA PrimeVideo_Region Tiktok iQYI_Region Copilot MYTV FOD Molotov BGlobalTH SBSonDemand KKTV KBSAmerican KBSDomestic FranceTV Channel10 NHKPlus Lemino AETV Radiko ZDF Binge ITVHUB KOCOWA DStv HamiVideo TataPlay KayoSports BBCiPLAYER BilibiliAnimeNew BGlobalID BGlobalVN Philo CanalPlus CWTV MoviStarPlus ABCiView Crunchyroll Niconico Sooka ", " "+c.ID+" ") {
 			continue
 		}
 		r := probe(ctx, client, c, 4)
