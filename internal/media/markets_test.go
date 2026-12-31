@@ -142,6 +142,7 @@ func TestOfflineParity(t *testing.T) {
 				return sample{header: v.Header, stage: stage, status: v.Status, text: v.Text, path: v.Path, location: v.Location, redirected: v.Location != ""}
 			})
 			got := strings.TrimSpace(r.Status + " " + r.Code)
+			t.Logf("MEDIA_RESULT %s %s %s", tc.Name, r.Status, r.Code)
 			if len(tc.Samples) > 0 || got != tc.Want || (tc.Reason != "" && r.Reason != tc.Reason) || (tc.Stage != "" && r.Stage != tc.Stage) {
 				t.Fatalf("%s/%s/%s want %s/%s/%s", got, r.Reason, r.Stage, tc.Want, tc.Reason, tc.Stage)
 			}

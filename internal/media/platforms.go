@@ -425,28 +425,26 @@ func tiktok(c check, get request) Result {
 	if r := api.failure(); r.Status != "" {
 		return r
 	}
-	// The service may now redirect the region query to /<region>/about.
-	// Inspect this hop without forwarding the POST or following a remote URL.
-	if api.status >= 300 && api.status < 400 {
-		cc := country(captureText(api.location, `^(?:www\.tiktok\.com)?/([a-zA-Z]{2})/(?:about|status|landing)/?$`))
+	// Only the effective homepage URL determines the landing decision.
+	// A POST redirect is not a region response; never replay or follow it.
+	limited := strings.HasSuffix(page.path, "/about") || strings.Contains(page.path, "/status") || strings.Contains(page.path, "landing")
+	cc := ""
+	if api.status == 200 {
+		cc = country(scalar(document(api.text), "data.store_region"))
+	}
+	if limited {
 		if cc == "CN" {
 			return api.result("partial", cc, "douyin")
 		}
-		if cc != "" {
-			return api.deny(cc)
-		}
+		return page.deny(cc)
 	}
-	cc := country(scalar(document(api.text), "data.store_region"))
-	if cc == "" || api.status != 200 {
-		return api.missing()
+	if cc != "" {
+		return api.yes(cc)
 	}
-	if strings.HasSuffix(page.path, "/about") || strings.Contains(page.path, "/status") || strings.Contains(page.path, "landing") {
-		if cc == "CN" {
-			return api.result("partial", cc, "douyin")
-		}
-		return api.deny(cc)
+	if api.status >= 300 && api.status < 400 && (strings.HasPrefix(api.location, "www.tiktok.com/") || strings.HasPrefix(api.location, "/")) {
+		return page.result("page", "", "route")
 	}
-	return api.yes(cc)
+	return api.missing()
 }
 func hotstar(c check, get request) Result {
 	api := get("GET", "https://api.hotstar.com/o/v1/page/1557?offset=0&size=20&tao=0&tas=20", "api")

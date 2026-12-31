@@ -118,3 +118,37 @@ func TestCacheReplay(t *testing.T) {
 		t.Fatal("fresh cache not used")
 	}
 }
+
+type statusOnlyTransport struct {
+	t      *testing.T
+	closed bool
+}
+
+func (tr *statusOnlyTransport) Read([]byte) (int, error) {
+	tr.t.Fatal("manifest body was read")
+	return 0, io.EOF
+}
+func (tr *statusOnlyTransport) Close() error { tr.closed = true; return nil }
+func (tr *statusOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != "GET" {
+		tr.t.Fatal("want GET, got", r.Method)
+	}
+	return &http.Response{StatusCode: 200, Body: tr, Request: r}, nil
+}
+func TestManifestGetStatusOnly(t *testing.T) {
+	n := 0
+	for _, c := range checks {
+		switch c.ID {
+		case "HoyTV", "SkyGONZ", "ThreeNow", "StarhubTVPlus", "beIN_Sports":
+			n++
+			tr := &statusOnlyTransport{t: t}
+			got := probe(context.Background(), &http.Client{Transport: tr}, c, 4)
+			if !tr.closed || got.Status != "page" || got.HTTP != 200 || got.Stage != "page" {
+				t.Fatal(c.ID, got, tr.closed)
+			}
+		}
+	}
+	if n != 5 {
+		t.Fatal(n)
+	}
+}

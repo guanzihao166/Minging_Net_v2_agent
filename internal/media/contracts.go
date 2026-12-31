@@ -195,6 +195,11 @@ func evaluate(c check, s sample) Result {
 	}
 	switch c.Kind {
 	case "http", "head":
+		// StarHub's reference expects 200. A missing manifest does not
+		// prove a regional block or that the entire service has retired.
+		if c.ID == "StarhubTVPlus" && s.status == 404 {
+			return s.result("no", "", "http_rule")
+		}
 		status := strconv.Itoa(s.status)
 		if oneOf(status, c.Deny) {
 			return s.result("no", "", "refused")
@@ -284,7 +289,8 @@ func evaluate(c check, s sample) Result {
 			return s.info(s.cookieRegion("country"))
 		}
 	case "Eurosport":
-		if s.status < 400 {
+		// A 403 can still identify the market, never playback eligibility.
+		if s.status < 400 || s.status == 403 {
 			return s.info(s.cookieRegion("eurosport_country_code"))
 		}
 	case "Dazn":

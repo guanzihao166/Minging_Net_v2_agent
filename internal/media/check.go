@@ -207,7 +207,14 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if loc, err := url.Parse(resp.Header.Get("Location")); err == nil {
 		s.location = loc.Hostname() + loc.EscapedPath()
 	}
-	if method == "HEAD" {
+	// The reference tests the suffix of TikTok's effective URL, not just
+	// its path. Query data stays local to this sample, never in Result.
+	if target == "https://www.tiktok.com/" {
+		s.path = resp.Request.URL.RequestURI()
+	}
+	// A CDN may serve HEAD even when the manifest GET fails. Read only
+	// the GET status and headers; never consume a playlist or media body.
+	if method == "HEAD" || strings.HasSuffix(req.URL.Path, ".mpd") || strings.HasSuffix(req.URL.Path, ".m3u8") {
 		return s
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
