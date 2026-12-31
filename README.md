@@ -59,8 +59,8 @@ Go 1.27：`CGO_ENABLED=0 go build -tags with_gvisor ./cmd/agent`。测试：`go 
 
 回环实连与持续集成不替代生产公网、容量和各发行版安装验收。主项目 `docs/ACCEPTANCE.md` 记录实际证据及尚待通过的项目。Shadowrocket 与 V2Ray 的协议能力不同，订阅格式按支持范围输出。
 
-## 0.3.16 · 定时流媒体参考结果
+## 0.3.17 · 定时流媒体参考结果
 
 首次同步有效入站后按小时独立调度，每个地址族最多 6 个并发；升级后重建本地快照，后续重启复用一小时内的缓存。只向主控上报项目编号、地址族、判定、地区/币种/分发点短码、枚举原因、阶段和 HTTP 状态。没有用户触发入口。
 
-对照 1-stream/RegionRestrictionCheck ef841d0 的 180 项。原服务合并或停运 14 项，失效入口 4 项，独立列出且跳过请求。仅访问内置 HTTPS 地址，拒绝私网及跨站跳转。默认 GET/HEAD，只有 Google/Gemini 地区、TikTok 地区、DAZN 启动配置、Lemino、WOWOW、ViuTV 和 MYTV 公开状态查询允许固定匿名 POST。不使用账号或上游凭据，不回送 Cookie，不下载媒体。Disney+ 和 HBO Max 只比较公开地区配置，未走鉴权流程。IPv6 只有在无 AAAA 记录且同一主机有公开 IPv4 地址时才报告 no_aaaa，不通过 IPv4 代测。Gemini 仅返回地区；页面可达不代表解锁。公开替代项与上游不完全等价。
+对照 1-stream/RegionRestrictionCheck ef841d0 的 180 项。原服务合并或停运 14 项，失效入口 4 项，独立列出且跳过请求。仅访问内置 HTTPS 地址，拒绝私网及跨站跳转。默认 GET/HEAD，只有 Google/Gemini 地区、TikTok 地区、DAZN 启动配置、Lemino、WOWOW、ViuTV、DMM TV、LiTV 和 MYTV 公开状态查询允许固定匿名 POST。不使用账号或上游凭据，不回送 Cookie，不下载媒体。Disney+ 和 HBO Max 只比较公开地区配置，未走鉴权流程。IPv6 只有在无 AAAA 记录且同一主机有公开 IPv4 地址时才报告 no_aaaa，不通过 IPv4 代测。Gemini 仅返回地区；页面可达不代表解锁。公开替代项与上游不完全等价。

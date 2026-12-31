@@ -132,6 +132,10 @@ func postBody(target string) (string, string) {
 		return `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`, "application/x-www-form-urlencoded"
 	case daznURL:
 		return `{"LandingPageKey":"generic","Languages":"zh-CN,zh,en","Platform":"web","PlatformAttributes":{},"Manufacturer":"","PromoCode":"","Version":"2"}`, "application/json"
+	case "https://www.litv.tv/api/watch/get-urls-no-auth":
+		return `{"AssetId":"iNEWS","MediaType":"channel"}`, "application/json"
+	case "https://api.beacon.dmm.com/v1/streaming/start":
+		return `{"content_id":"11uvjcm4fw2wdu7drtd1epnvz","content_type_detail":"VOD_SVOD","player_name":"dmmtv_browser","player_version":"0.0.0","purchase_product_id":null}`, "application/x-www-form-urlencoded"
 	case "https://mapi.wowow.co.jp/api/v1/playback/auth":
 		return `{"meta_id":81174}`, "application/json"
 	case "https://api.viu.now.com/p8/3/getLiveURL":
@@ -163,7 +167,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if content != "" {
 		req.Header.Set("Content-Type", content)
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.16 (regional availability check)")
+	req.Header.Set("User-Agent", "MingingNet/0.3.17 (regional availability check)")
 	lang := "en-US"
 	if stage == "premium" {
 		lang = "en"
@@ -291,7 +295,7 @@ func runDetector(c check, get request) Result {
 		stage = "api"
 	}
 	switch c.ID {
-	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV", "ViuTV", "wowow":
+	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV", "ViuTV", "wowow", "DMMTV", "LiTV":
 		method, stage = "POST", "api"
 	case "Wikipedia_Editable", "BilibiliAnimeNew", "TVBAnywhere", "ABCiView", "BBCiPLAYER", "meWATCH", "Crave":
 		stage = "api"

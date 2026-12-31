@@ -49,6 +49,17 @@ func contract(c check, s sample) Result {
 	doc := document(s.text)
 	value := scalar(doc, c.Field)
 	cc := country(scalar(doc, c.Region))
+	// Public HTML is not an API verdict. Preserve the landing page signal
+	// when no structured response is available.
+	if c.Kind == "public_json" && doc == nil {
+		if c.ID == "DiscoveryPlus" && s.status == 404 && strings.Contains(strings.ToLower(s.text), "<html") {
+			return s.result("invalid", "", "endpoint")
+		}
+		return publicPage(c, s)
+	}
+	if verdict := businessDecision(c, s, doc, value, cc); verdict.Status != "" {
+		return verdict
+	}
 	if c.ID == "ViuTV" && value == "MISSING_INPUT" {
 		return s.result("unknown", "", "endpoint")
 	}
@@ -82,9 +93,6 @@ func contract(c check, s sample) Result {
 	}
 	if (s.status == 200 || c.ID == "wowow" && (s.status == 401 || s.status == 403)) && oneOf(value, c.Allow) {
 		return s.yes(cc)
-	}
-	if c.Kind == "public_json" && doc == nil {
-		return publicPage(c, s)
 	}
 	if cc != "" && s.status == 200 {
 		return s.info(cc)
@@ -152,11 +160,11 @@ func publicPage(c check, s sample) Result {
 }
 
 func publicSignal(c check, s sample) Result {
+	if r := providerSignal(c, s); r.Status != "" {
+		return r
+	}
 	if c.ID == "MaoriTV" && s.location == "www.maoriplus.co.nz" {
 		return s.result("page", "", "moved")
-	}
-	if c.ID == "DiscoveryPlus" && s.status == 404 {
-		return s.result("invalid", "", "endpoint")
 	}
 	evidence := strings.ToLower(s.path + "\n" + s.location + "\n" + s.text)
 	for phrase := range strings.SplitSeq(strings.ToLower(c.Deny), ";") {
@@ -237,8 +245,13 @@ func evaluate(c check, s sample) Result {
 		if s.location == "www.disneyplus.com/" {
 			return s.result("page", "", "moved")
 		}
-		if scalar(document(s.text), "error.name") == "GEO_BLOCKED" {
+		switch scalar(document(s.text), "error.name") {
+		case "GEO_BLOCKED":
 			return s.deny("")
+		case "LOGIN_FORBIDDEN":
+			if s.status == 200 || s.status == 403 {
+				return s.result("yes", "", "http_rule")
+			}
 		}
 		return publicPage(c, s)
 	case "iQYI_Region":

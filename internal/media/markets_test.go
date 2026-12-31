@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -116,6 +117,7 @@ func TestOfflineParity(t *testing.T) {
 		Samples                       []struct {
 			Status               int
 			Text, Path, Location string
+			Header               http.Header
 		}
 	}
 	if json.Unmarshal(data, &cases) != nil || len(cases) == 0 {
@@ -137,7 +139,7 @@ func TestOfflineParity(t *testing.T) {
 				}
 				v := tc.Samples[0]
 				tc.Samples = tc.Samples[1:]
-				return sample{stage: stage, status: v.Status, text: v.Text, path: v.Path, location: v.Location, redirected: v.Location != ""}
+				return sample{header: v.Header, stage: stage, status: v.Status, text: v.Text, path: v.Path, location: v.Location, redirected: v.Location != ""}
 			})
 			got := strings.TrimSpace(r.Status + " " + r.Code)
 			if len(tc.Samples) > 0 || got != tc.Want || (tc.Reason != "" && r.Reason != tc.Reason) || (tc.Stage != "" && r.Stage != tc.Stage) {

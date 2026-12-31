@@ -107,7 +107,7 @@ func (f *capture) Do(_ context.Context, m, path string, value, out any) error {
 func TestCacheReplay(t *testing.T) {
 	dir := t.TempDir()
 	old := snapshot(time.Now().UTC(), 4)
-	if err := save(dir+"/media-v6-7.json", old); err != nil {
+	if err := save(dir+"/media-v7-7.json", old); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
