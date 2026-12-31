@@ -1,0 +1,350 @@
+package media
+
+import (
+	_ "embed"
+	"encoding/json"
+	"regexp"
+	"strings"
+)
+
+func netflix(a, b sample) Result {
+	var cc string
+	var hit *sample
+	for _, s := range []*sample{&a, &b} {
+		if r := s.failure(); r.Status != "" {
+			return r
+		}
+		if s.status != 200 {
+			return s.missing()
+		}
+		if s == &a {
+			// The inline context also contains signup and display countries.
+			// Match only the request country, including JS-escaped quotes.
+			_, raw, _ := strings.Cut(s.text, "netflix.reactContext")
+			raw, _, _ = strings.Cut(raw, "</script>")
+			text := strings.NewReplacer(`\x22`, `"`, `\u0022`, `"`, `\"`, `"`).Replace(raw)
+			var model struct {
+				Models struct {
+					Geo struct {
+						Data struct{ RequestCountry struct{ ID string } }
+					}
+				}
+			}
+			if embedded(text, "", &model) {
+				cc = country(model.Models.Geo.Data.RequestCountry.ID)
+			}
+			if _, geo, ok := strings.Cut(text, `"geo"`); ok {
+				text = geo
+			}
+			if cc == "" {
+				cc = country(captureText(text, `"requestCountry"\s*:\s*\{[^{}]{0,160}?"id"\s*:\s*"([a-zA-Z]{2})"`))
+			}
+		}
+		if strings.Contains(s.text, "og:video") {
+			hit = s
+		}
+	}
+	if hit != nil {
+		return hit.yes(cc)
+	}
+	for _, s := range []sample{a, b} {
+		if s.truncated || !strings.Contains(s.text, "netflix.reactContext") {
+			return s.missing()
+		}
+	}
+	return a.result("partial", cc, "originals")
+}
+
+func premium(s sample) Result {
+	if strings.Contains(s.text, "www.google.cn") || strings.HasPrefix(s.location, "www.google.cn/") {
+		return s.deny("CN")
+	}
+	if s.status != 200 {
+		return s.missing()
+	}
+	cc := inlineCountry(s.text, "countryCode")
+	if cc != "" || strings.Contains(s.text, "purchaseButtonOverride") || strings.Contains(s.text, "Start trial") {
+		return s.yes(cc)
+	}
+	if !s.truncated && strings.Contains(s.text, "ytInitialData") && strings.Contains(s.text, "YouTube") {
+		return s.result("no", "", "no_offer")
+	}
+	return s.missing()
+}
+
+func embedded(text, marker string, dst any) bool {
+	_, rest, ok := strings.Cut(text, marker)
+	if !ok {
+		return false
+	}
+	return json.NewDecoder(strings.NewReader(strings.TrimLeft(rest, " \t\r\n:="))).Decode(dst) == nil
+}
+
+func disney(s sample) Result {
+	if strings.Contains(s.text, "forbidden-location") || strings.Contains(s.path+s.location, "not-available-in-your-region") {
+		return s.deny("")
+	}
+	preview := strings.Contains(s.path+s.location, "preview") && strings.Contains(s.path+s.location, "unavailable")
+	if s.status != 200 {
+		if preview {
+			return s.deny("")
+		}
+		return s.missing()
+	}
+	// Only use a known geo object or the public locale configuration. Never
+	// infer the viewer's country from the first entry in the marketing list.
+	var config struct {
+		Location         string
+		AvailableLocales []string
+		CountriesConfig  map[string]struct {
+			Marketing struct{ RegionLanguages []string }
+		}
+	}
+	cc := country(s.header.Get("Physical-Location"))
+	support := ""
+	if embedded(s.text, "window.langRegionRedirectProps", &config) {
+		if code := country(config.Location); code != "" {
+			cc = code
+		}
+		if m, ok := config.CountriesConfig[cc]; ok {
+			for _, lang := range m.Marketing.RegionLanguages {
+				if strings.HasSuffix(strings.ToUpper(lang), "-"+cc) {
+					support = "true"
+					break
+				}
+			}
+		}
+	}
+	if explicit := captureText(s.text, `"inSupportedLocation"\s*:\s*(true|false)\b`); explicit != "" {
+		support = explicit
+		if cc == "" {
+			cc = inlineCountry(s.text, "countryCode")
+		}
+	}
+	switch {
+	case cc == "JP":
+		return s.yes(cc)
+	case preview:
+		return s.deny(cc)
+	case cc != "" && support == "false":
+		return s.result("partial", cc, "soon")
+	case cc != "" && support == "true":
+		return s.yes(cc)
+	default:
+		return s.info(cc)
+	}
+}
+
+func hbo(s sample) Result {
+	cc := s.cookieRegion("countryCode")
+	if cc == "" {
+		cc = inlineCountry(s.text, "currentLocationTerritory")
+	}
+	if cc == "" {
+		cc = inlineCountry(s.text, "homeMarket")
+	}
+	if strings.Contains(s.path+s.location, "geo-blocked") || strings.Contains(s.text, `"territory_not_supported"`) {
+		return s.deny(cc)
+	}
+	if s.status != 200 {
+		return s.missing()
+	}
+	if cc == "" {
+		return s.missing()
+	}
+	if regexp.MustCompile(`"(?:isVPN|isVpn)"\s*:\s*true\b`).MatchString(s.text) {
+		return s.result("no", cc, "proxy")
+	}
+	var locales []string
+	embedded(s.text, `"availableLocales"`, &locales)
+	markets := map[string]bool{}
+	for _, pair := range locales {
+		if a, b, ok := strings.Cut(pair, "/"); ok && country(a) != "" && country(b) != "" {
+			markets[country(a)] = true
+		}
+	}
+	for _, m := range regexp.MustCompile(`"url"\s*:\s*"/([a-z]{2})/[a-z]{2}"`).FindAllStringSubmatch(s.text, -1) {
+		markets[country(m[1])] = true
+	}
+	if markets[cc] {
+		return s.yes(cc)
+	}
+	if len(markets) >= 10 && !s.truncated {
+		return s.deny(cc)
+	}
+	return s.info(cc)
+}
+
+//go:embed regions.json
+var names []byte
+var countries = func() map[string]string {
+	var out map[string]string
+	if err := json.Unmarshal(names, &out); err != nil {
+		panic(err)
+	}
+	return out
+}()
+
+func googleLocation(s sample) Result {
+	if s.status != 200 {
+		return s.missing()
+	}
+	// Anti-XSSI prefix and byte counts precede the framed RPC arrays.
+	for line := range strings.SplitSeq(s.text, "\n") {
+		if !strings.Contains(line, `"K4WWud"`) {
+			continue
+		}
+		var frames [][]json.RawMessage
+		if json.Unmarshal([]byte(line), &frames) != nil {
+			continue
+		}
+		for _, row := range frames {
+			if len(row) < 3 || string(row[1]) != `"K4WWud"` {
+				continue
+			}
+			var raw string
+			var value [][]json.RawMessage
+			if json.Unmarshal(row[2], &raw) != nil || json.Unmarshal([]byte(raw), &value) != nil || len(value) == 0 || len(value[0]) < 2 {
+				continue
+			}
+			var name, source string
+			if json.Unmarshal(value[0][0], &name) != nil || json.Unmarshal(value[0][1], &source) != nil || !strings.HasPrefix(source, "S") {
+				continue
+			}
+			// Never send arbitrary location names or coordinates to the controller.
+			if code := country(name); code != "" {
+				return s.info(code)
+			}
+			return s.info(country(countries[name]))
+		}
+	}
+	return s.missing()
+}
+
+func openAI(c check, get request) Result {
+	web := get("HEAD", c.URL, "headers")
+	if r := web.failure(); r.Status != "" {
+		return r
+	}
+	redirect := web.redirected || web.location != ""
+	if strings.Contains(web.location+web.path, "unsupported_country") {
+		return web.deny("")
+	}
+	var partial *sample
+	if c.ID == "ChatGPT" {
+		ios := get("GET", "https://ios.chat.openai.com/", "mobile")
+		if r := ios.failure(); r.Status != "" {
+			return r
+		}
+		var details struct {
+			CF string `json:"cf_details"`
+		}
+		_ = json.Unmarshal([]byte(ios.text), &details)
+		switch {
+		case strings.Contains(ios.text, "blocked_why_headline"):
+			return ios.result("no", "", "blocked")
+		case strings.Contains(ios.text, "unsupported_country_region_territory"):
+			return ios.deny("")
+		case strings.Contains(details.CF, "(1)") || strings.Contains(details.CF, "(2)"):
+			if !redirect {
+				return ios.result("no", "", "isp")
+			}
+			partial = &ios
+		case ios.status >= 400:
+			return ios.missing()
+		}
+	}
+	if !redirect {
+		if web.status >= 400 {
+			return web.missing()
+		}
+		return web.result("no", "", "no_redirect")
+	}
+	trace := get("GET", c.URL+"cdn-cgi/trace", "trace")
+	var cc string
+	if trace.status == 200 {
+		cc = country(captureText(trace.text, `(?m)^loc=([A-Z]{2})\r?$`))
+	}
+	if partial != nil {
+		return partial.result("partial", cc, "web_only")
+	}
+	return web.yes(cc)
+}
+
+func copilot(c check, get request) Result {
+	page := get("GET", c.URL, "page")
+	if r := page.failure(); r.Status != "" {
+		return r
+	}
+	cc := inlineCountry(page.text, "RevIpCC")
+	api := get("GET", c.URL+"turing/conversation/chats?bundleVersion=1.1342.3-cplt.12", "api")
+	if r := api.failure(); r.Status != "" {
+		return r
+	}
+	switch scalar(document(api.text), "result.value") {
+	case "Success":
+		if api.status == 200 {
+			return api.yes(cc)
+		}
+	case "UnavailableInRegion", "RegionNotSupported":
+		return api.deny(cc)
+	}
+	return api.missing()
+}
+
+func tiktok(c check, get request) Result {
+	page := get("GET", c.URL, "page")
+	if r := page.failure(); r.Status != "" {
+		return r
+	}
+	if page.status != 200 {
+		return page.missing()
+	}
+	api := get("POST", tiktokURL, "api")
+	if r := api.failure(); r.Status != "" {
+		return r
+	}
+	cc := country(scalar(document(api.text), "data.store_region"))
+	if cc == "" || api.status != 200 {
+		return api.missing()
+	}
+	if strings.HasSuffix(page.path, "/about") || strings.Contains(page.path, "/status") || strings.Contains(page.path, "landing") {
+		if cc == "CN" {
+			return api.result("partial", cc, "douyin")
+		}
+		return api.deny(cc)
+	}
+	return api.yes(cc)
+}
+func hotstar(c check, get request) Result {
+	api := get("GET", "https://api.hotstar.com/o/v1/page/1557?offset=0&size=20&tao=0&tas=20", "api")
+	if r := api.failure(); r.Status != "" {
+		return r
+	}
+	if api.status == 475 {
+		return api.deny("")
+	}
+	if api.status != 401 {
+		return api.missing()
+	}
+	h := get("HEAD", c.URL, "headers")
+	if r := h.failure(); r.Status != "" {
+		return r
+	}
+	cc := h.cookieRegion("geo")
+	if cc == "" {
+		return h.missing()
+	}
+	page := get("GET", c.URL, "page")
+	if r := page.failure(); r.Status != "" {
+		return r
+	}
+	loc := country(strings.Trim(page.path, "/"))
+	if loc == "" || page.status != 200 {
+		return page.missing()
+	}
+	if cc == loc {
+		return page.yes(cc)
+	}
+	return page.deny(cc)
+}

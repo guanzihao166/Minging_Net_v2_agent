@@ -1,23 +1,25 @@
-// Package media runs independent, read-only service checks. No shell, browser
-// cookies, sign-in, media downloads or client-provided destinations.
+// Package media observes public service metadata. No shell, logins, persistent
+// cookies, media playback, or caller-controlled destinations.
 package media
 
 import (
 	"context"
+	"crypto/tls"
 	_ "embed"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
 //go:embed checks.json
 var spec []byte
 
-type check struct{ ID, URL, Kind, Allow, Deny, Field string }
+type check struct{ ID, URL, Kind, Allow, Deny, Field, Region string }
 
 var checks = func() []check {
 	var all []check
@@ -32,237 +34,254 @@ type Result struct {
 	Family int    `json:"family"`
 	Status string `json:"status"`
 	Code   string `json:"code,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	HTTP   int    `json:"http,omitempty"`
+	Stage  string `json:"stage,omitempty"`
 }
 
 type sample struct {
-	status  int
-	text    string
-	headers string
-	path    string
+	status                              int
+	text, path, location, reason, stage string
+	header                              http.Header
+	redirected, truncated               bool
 }
 
-func fetch(ctx context.Context, client *http.Client, method, url string) sample {
-	req, err := http.NewRequestWithContext(ctx, method, url, nil)
-	if err != nil {
-		return sample{}
+func (s sample) result(status, code, why string) Result {
+	return Result{Status: status, Code: code, Reason: why, HTTP: s.status, Stage: s.stage}
+}
+func (s sample) deny(cc string) Result { return s.result("no", cc, "region") }
+func (s sample) yes(cc string) Result  { return s.result("yes", cc, "signal") }
+func (s sample) info(cc string) Result {
+	if cc == "" {
+		return s.missing()
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.11 (regional availability check)")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	resp, err := client.Do(req)
-	if err != nil {
-		return sample{}
+	return s.result("info", cc, "location")
+}
+func (s sample) missing() Result {
+	switch {
+	case s.status == 404 || s.status == 405 || s.status == 410:
+		return s.result("unknown", "", "endpoint")
+	case s.status == 401 || s.status == 403:
+		return s.result("unknown", "", "blocked")
+	case s.status >= 300 && s.status < 400:
+		return s.result("unknown", "", "redirect")
+	case s.status >= 400:
+		return s.result("unknown", "", "http")
+	case s.truncated:
+		return s.result("unknown", "", "truncated")
 	}
-	defer resp.Body.Close()
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "video/") || strings.HasPrefix(resp.Header.Get("Content-Type"), "audio/") {
-		return sample{}
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 384<<10))
-	if err != nil {
-		return sample{}
-	}
-	var header strings.Builder
-	for _, key := range []string{"X-Geo-Protection-System-Status", "X-Country", "Country-Code", "Location", "Set-Cookie"} {
-		for _, v := range resp.Header.Values(key) {
-			fmt.Fprintf(&header, "%s:%s\n", key, v)
+	return s.result("unknown", "", "parse")
+}
+func (s sample) failure() Result {
+	if s.reason != "" {
+		if s.reason == "content" {
+			return s.result("unknown", "", s.reason)
 		}
+		return s.result("network", "", s.reason)
 	}
-	return sample{resp.StatusCode, string(data), header.String(), resp.Request.URL.EscapedPath()}
+	switch s.status {
+	case 0:
+		return s.result("network", "", "connect")
+	case 451:
+		return s.deny("")
+	case 429:
+		return s.result("unknown", "", "rate_limit")
+	case 410:
+		return s.result("invalid", "", "endpoint")
+	}
+	if s.status >= 500 {
+		return s.missing()
+	}
+	head := strings.ToLower(s.text[:min(len(s.text), 32768)])
+	if s.header.Get("Cf-Mitigated") == "challenge" || strings.Contains(head, "<title>just a moment") || strings.Contains(head, "cf-chl-") || strings.Contains(head, "<title>captcha") || strings.Contains(head, "<title>access denied") {
+		return s.result("unknown", "", "challenge")
+	}
+	return Result{}
 }
 
-var (
-	regionCode = regexp.MustCompile(`(?i)^[a-z]{2}$`)
-	money      = regexp.MustCompile(`(?i)priceCurrency["']?[^A-Za-z]{0,20}(?:content=["'])?([a-z]{3})\b`)
-	pop        = regexp.MustCompile(`(?i)=>\s*(?:[a-z0-9_-]+\.)?([a-z]{3})[0-9]+[a-z0-9-]*`)
+func networkReason(err error) string {
+	var n net.Error
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &n) && n.Timeout():
+		return "timeout"
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.As(err, &cert) || errors.As(err, &record) || strings.Contains(err.Error(), "tls:"):
+		return "tls"
+	default:
+		return "connect"
+	}
+}
+
+const (
+	googleRPC = "/_/BardChatUi/data/batchexecute"
+	geminiURL = "https://gemini.google.com" + googleRPC
+	bardURL   = "https://bard.google.com" + googleRPC
+	daznURL   = "https://startup.core.indazn.com/misl/v5/Startup"
+	tiktokURL = "https://www.tiktok.com/passport/web/store_region/"
 )
 
-func field(text, names string) string {
-	if names == "" {
-		return ""
+func postBody(target string) (string, string) {
+	switch target {
+	case geminiURL, bardURL:
+		return `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`, "application/x-www-form-urlencoded"
+	case daznURL:
+		return `{"LandingPageKey":"generic","Languages":"zh-CN,zh,en","Platform":"web","PlatformAttributes":{},"Manufacturer":"","PromoCode":"","Version":"2"}`, "application/json"
+	case tiktokURL:
+		return "", "application/x-www-form-urlencoded"
 	}
-	for _, key := range strings.Split(names, ";") {
-		re := regexp.MustCompile(`(?i)(?:^|[^a-z0-9_])` + regexp.QuoteMeta(key) + `["'\\\s]*[:=]["'\\\s]*([a-z]{2}|[0-9]{2,3})(?:[^a-z0-9]|$)`)
-		if capture := re.FindStringSubmatch(text); len(capture) > 0 {
-			return strings.ToUpper(capture[1])
+	return "", ""
+}
+func fetch(ctx context.Context, client *http.Client, method, target, stage string) sample {
+	s := sample{stage: stage}
+	var body io.Reader
+	var content string
+	if method == "POST" {
+		data, ct := postBody(target)
+		if ct == "" {
+			s.reason = "content"
+			return s
 		}
+		body, content = strings.NewReader(data), ct
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil || !destination(req.URL) {
+		s.reason = "content"
+		return s
+	}
+	if content != "" {
+		req.Header.Set("Content-Type", content)
+	}
+	req.Header.Set("User-Agent", "MingingNet/0.3.12 (regional availability check)")
+	lang := "en-US"
+	if stage == "premium" {
+		lang = "en"
+	}
+	// As upstream, do not force the US locale on title and startup requests.
+	if stage != "title1" && stage != "title2" && target != daznURL {
+		req.Header.Set("Accept-Language", lang)
+	}
+	// Capture the first hop even when net/http follows a same-site redirect.
+	clone := *client
+	follow := clone.CheckRedirect
+	clone.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		s.redirected = true
+		if method == "POST" || stage == "headers" || follow == nil {
+			return http.ErrUseLastResponse
+		}
+		return follow(r, via)
+	}
+	resp, err := clone.Do(req)
+	if err != nil {
+		s.reason = networkReason(err)
+		return s
+	}
+	defer resp.Body.Close()
+	s.status, s.header, s.path = resp.StatusCode, resp.Header, resp.Request.URL.EscapedPath()
+	if loc, err := url.Parse(resp.Header.Get("Location")); err == nil {
+		s.location = loc.Hostname() + loc.EscapedPath()
+	}
+	if method == "HEAD" {
+		return s
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "audio/") {
+		s.reason = "content"
+		return s
+	}
+	limit := int64(512 << 10)
+	switch stage {
+	case "title1", "title2", "premium", "market", "territory":
+		limit = 4 << 20
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		s.reason = networkReason(err)
+		return s
+	}
+	s.truncated = int64(len(data)) > limit
+	s.text = string(data[:min(int64(len(data)), limit)])
+	return s
+}
+
+var regionCode = regexp.MustCompile(`^[A-Za-z]{2}$`)
+
+func country(v string) string {
+	if regionCode.MatchString(v) {
+		return strings.ToUpper(v)
+	}
+	return ""
+}
+func captureText(text, pattern string) string {
+	if m := regexp.MustCompile(pattern).FindStringSubmatch(text); len(m) > 1 {
+		return m[1]
 	}
 	return ""
 }
 
-func match(text, alternatives string) bool {
-	if alternatives == "" {
-		return false
-	}
-	for _, item := range strings.Split(strings.ToLower(alternatives), ";") {
-		if strings.Contains(item, ":") {
-			// Match complete field values, not e.g. code:0 in errorCode:012.
-			key, value, _ := strings.Cut(item, ":")
-			re := regexp.MustCompile(`(?:^|[^a-z0-9_])` + regexp.QuoteMeta(key) + `["'\\\s]*:["'\\\s]*` + regexp.QuoteMeta(value) + `(?:[^a-z0-9_]|$)`)
-			if re.MatchString(text) {
-				return true
-			}
-		} else if item != "" && strings.Contains(text, item) {
-			return true
-		}
-	}
-	return false
+// Inline configuration is not necessarily a JSON document. Require an
+// exact property name and a complete ISO value, never a substring of a key.
+func inlineCountry(text, key string) string {
+	return country(captureText(text, `(?:^|[^a-zA-Z0-9_])`+regexp.QuoteMeta(key)+`["'\\\s]*[:=]["'\\\s]*([A-Za-z]{2})(?:[^A-Za-z0-9]|$)`))
 }
-func (s sample) blocked() bool {
-	if s.status == 429 || s.status >= 500 || s.status == 0 {
-		return true
+func (s sample) cookieRegion(key string) string {
+	for _, c := range (&http.Response{Header: s.header}).Cookies() {
+		if c.Name == key {
+			return country(strings.Split(c.Value, ",")[0])
+		}
 	}
-	lower := strings.ToLower(s.text)
-	return strings.Contains(lower, "<title>just a moment") || strings.Contains(lower, "cf-chl-") || strings.Contains(lower, "<title>access denied") || strings.Contains(lower, "<title>captcha")
+	return ""
 }
-
-// "page" never means playback is unlocked. Only explicit signals and the
-// status-code probes are classified as a positive availability indication.
-func classify(c check, s sample) (string, string) {
-	if s.status == 0 {
-		return "network", ""
-	}
-	if s.status == 451 {
-		return "no", ""
-	}
-	if s.blocked() {
-		return "unknown", ""
-	}
-	status := strconv.Itoa(s.status)
-	if c.Kind == "http" || c.Kind == "head" {
-		if match(status, c.Deny) {
-			return "no", ""
-		}
-		if match(status, c.Allow) {
-			return "page", ""
-		}
-		return "unknown", ""
-	}
-	text := strings.ToLower(s.text + "\n" + s.headers + "\n" + s.path)
-	code := field(text, c.Field)
-	if c.Kind == "bili" {
-		switch code {
-		case "86":
-			return "yes", "CN"
-		case "886":
-			return "yes", "TW"
-		case "852":
-			return "yes", "HK"
-		case "853":
-			return "yes", "MO"
-		}
-		if code != "" {
-			return "no", ""
-		}
-	}
-	if !regionCode.MatchString(code) {
-		code = ""
-	}
-	if match(text, c.Deny) || match(text, "not available in your country;not available in your region;unsupported_country;geo_restricted;country_not_supported") {
-		return "no", code
-	}
-	allowed := match(text, c.Allow)
-	if c.Kind == "signal" || c.Kind == "header" || c.Kind == "public" {
-		if allowed {
-			return "yes", code
-		}
-	}
-	if s.status < 200 || s.status >= 400 {
-		return "unknown", code
-	}
-	switch c.Kind {
-	case "netflix":
-		cc := field(text, "requestCountry;countryCode")
-		if x := regexp.MustCompile(`(?i)requestcountry.{0,80}?"id"\s*:\s*"([a-z]{2})"`).FindStringSubmatch(text); len(x) > 0 {
-			cc = strings.ToUpper(x[1])
-		}
-		if !regionCode.MatchString(cc) {
-			cc = ""
-		}
-		if strings.Contains(text, "og:video") {
-			return "yes", cc
-		}
-		if strings.Contains(text, "netflix.reactcontext") && cc != "" {
-			return "partial", cc
-		}
-	case "youtube":
-		if allowed || code != "" {
-			return "yes", code
-		}
-	case "country":
-		if code != "" {
-			if code == c.Allow {
-				return "yes", code
-			}
-			return "no", code
-		}
-	case "territory":
-		if code == "CN" && c.ID == "Tiktok" {
-			return "partial", code
-		}
-		if code != "" {
-			return "info", code
-		}
-	case "openai", "page":
-		if allowed && s.status == 200 {
-			return "page", code
-		}
-	case "currency":
-		if m := money.FindStringSubmatch(s.text); len(m) > 0 {
-			return "info", strings.ToUpper(m[1])
-		}
-	case "cdn":
-		if m := pop.FindStringSubmatch(s.text); len(m) > 0 {
-			return "info", strings.ToUpper(m[1])
-		}
-	case "wiki":
-		var account struct {
-			Query struct {
-				UserInfo struct {
-					BlockID int
-					Rights  []string
-				}
-			}
-		}
-		if json.Unmarshal([]byte(s.text), &account) == nil {
-			u := account.Query.UserInfo
-			if u.BlockID > 0 {
-				return "no", ""
-			}
-			for _, v := range u.Rights {
-				if v == "edit" {
-					return "yes", ""
-				}
-			}
-		}
-	}
-	if code != "" {
-		return "info", code
-	}
-	return "unknown", ""
-}
-
 func probe(ctx context.Context, client *http.Client, c check, family int) Result {
-	method := "GET"
-	if c.Kind == "head" || c.Kind == "header" {
+	r := runDetector(c, func(method, target, stage string) sample { return fetch(ctx, client, method, target, stage) })
+	r.ID, r.Family = c.ID, family
+	return r
+}
+
+type request func(method, target, stage string) sample
+
+func runDetector(c check, get request) Result {
+	switch c.Kind {
+	case "retired", "invalid":
+		return Result{Status: c.Kind, Reason: c.Kind}
+	}
+	switch c.ID {
+	case "Netflix":
+		a := get("GET", c.URL, "title1")
+		b := get("GET", "https://www.netflix.com/title/70143836", "title2")
+		return netflix(a, b)
+	case "ChatGPT", "Sora":
+		return openAI(c, get)
+	case "Copilot":
+		return copilot(c, get)
+	case "Tiktok":
+		return tiktok(c, get)
+	case "HotStar":
+		return hotstar(c, get)
+	}
+	method, stage := "GET", "page"
+	switch c.Kind {
+	case "head", "header":
 		method = "HEAD"
+	case "json", "country", "public_json":
+		stage = "api"
 	}
-	status, code := classify(c, fetch(ctx, client, method, c.URL))
-	if c.Kind == "netflix" {
-		other, cc := classify(c, fetch(ctx, client, "GET", "https://www.netflix.com/title/70143836"))
-		if other == "yes" || (status != "yes" && other == "partial") {
-			status = other
-		}
-		if code == "" {
-			code = cc
-		}
+	switch c.ID {
+	case "Gemini_location", "Google", "Dazn":
+		method, stage = "POST", "api"
+	case "Wikipedia_Editable", "BilibiliAnimeNew", "TVBAnywhere", "ABCiView", "BBCiPLAYER", "meWATCH":
+		stage = "api"
+	case "DisneyPlus", "HBOMax":
+		stage = "market"
+	case "YouTube_Premium":
+		stage = "premium"
+	case "PrimeVideo_Region":
+		stage = "territory"
+	case "iQYI_Region", "Eurosport", "Zee5":
+		method, stage = "HEAD", "headers"
 	}
-	if c.Kind == "openai" && status == "page" {
-		trace := fetch(ctx, client, "GET", c.URL+"cdn-cgi/trace")
-		if trace.status == 200 {
-			code = field(trace.text, "loc")
-			if !regionCode.MatchString(code) {
-				code = ""
-			}
-		}
-	}
-	return Result{ID: c.ID, Family: family, Status: status, Code: code}
+	return evaluate(c, get(method, c.URL, stage))
 }

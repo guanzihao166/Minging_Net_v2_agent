@@ -1,0 +1,372 @@
+package media
+
+import (
+	"encoding/json"
+	"encoding/xml"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func document(text string) any {
+	var doc any
+	if !json.Valid([]byte(text)) {
+		return nil
+	}
+	d := json.NewDecoder(strings.NewReader(text))
+	d.UseNumber()
+	if d.Decode(&doc) != nil {
+		return nil
+	}
+	return doc
+}
+
+func scalar(doc any, path string) string {
+	for key := range strings.SplitSeq(path, ".") {
+		obj, ok := doc.(map[string]any)
+		if !ok {
+			return ""
+		}
+		doc = obj[key]
+	}
+	switch v := doc.(type) {
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	case bool:
+		return strconv.FormatBool(v)
+	}
+	return ""
+}
+
+func oneOf(value, list string) bool {
+	return value != "" && slices.Contains(strings.Split(list, ";"), value)
+}
+func contract(c check, s sample) Result {
+	doc := document(s.text)
+	value := scalar(doc, c.Field)
+	cc := country(scalar(doc, c.Region))
+	if c.ID == "SlingTV" && cc == "" {
+		cc = map[string]string{"HKG": "HK", "USA": "US", "SGP": "SG", "JPN": "JP", "TWN": "TW", "GBR": "GB", "CAN": "CA", "AUS": "AU", "CHN": "CN", "DEU": "DE", "KOR": "KR"}[strings.ToUpper(scalar(doc, "country"))]
+	}
+	if strings.HasPrefix(c.ID, "BGlobal") && s.status == 200 {
+		if v, err := strconv.Atoi(value); err == nil && v != 0 {
+			return s.result("no", "", "refused")
+		}
+	}
+	if oneOf(value, c.Deny) {
+		return s.deny(cc)
+	}
+	if s.status == 200 && oneOf(value, c.Allow) {
+		return s.yes(cc)
+	}
+	if c.Kind == "public_json" && doc == nil {
+		return publicPage(c, s)
+	}
+	if cc != "" && s.status == 200 {
+		return s.info(cc)
+	}
+	return s.missing()
+}
+
+func compareRegion(c check, s sample) Result {
+	if c.ID == "AbemaTV_IPTest" && s.status == 403 {
+		return s.result("no", "", "refused")
+	}
+	if s.status != 200 {
+		return s.missing()
+	}
+	var cc string
+	switch c.ID {
+	case "Crackle":
+		cc = country(s.header.Get(c.Field))
+	case "Crunchyroll", "CBCGem", "SonyLiv", "NBCTV", "TLCGO":
+		cc = inlineCountry(s.text, c.Field)
+	default:
+		cc = country(scalar(document(s.text), c.Field))
+	}
+	if cc == "" {
+		return s.missing()
+	}
+	if c.ID == "AbemaTV_IPTest" && cc != "JP" {
+		return s.result("partial", cc, "overseas")
+	}
+	if cc == c.Allow {
+		return s.yes(cc)
+	}
+	return s.deny(cc)
+}
+
+// These legacy menus have only a public landing page, not a playback API.
+// Only a recognisable title can establish page reachability, never playback.
+var titles = map[string]string{
+	"NetflixCDN": "fast.com", "Fox": "fox", "EPIX": "mgm+", "encoreTVB": "encoretvb", "Crave": "crave", "SkyGo": "sky", "Joyn": "joyn", "SKY_DE": "sky", "NLZIET": "nlziet", "BahamutAnime": "動畫瘋", "ofiii": "ofiii", "TVer": "tver", "VideoMarket": "ビデオマーケット", "RakutenMagazine": "楽天マガジン", "Stan": "stan", "7plus": "7plus", "NeonTV": "neon", "MaoriTV": "māori", "Wavve": "wavve", "Tving": "tving", "ClipTV": "clip tv", "GalaxyPlay": "galaxy play", "EurosportRO": "eurosport", "DMM": "dmm", "MegogoTV": "megogo", "SpotvNow": "spotv", "VTVcab": "vtvcab",
+	"DiscoveryPlus": "discovery", "DiscoveryPlusUK": "discovery", "ESPNPlus": "espn", "4GTV": "4gtv", "TV360": "tv360", "NaverTV": "naver", "TrueID": "trueid", "SetantaSports": "setanta", "MathsSpot": "mathsspot", "videoland": "videoland", "NPO_Start_Plus": "npo", "HuluUS": "hulu", "Starz": "starz",
+}
+
+func publicPage(c check, s sample) Result {
+	if s.status != 200 {
+		return s.missing()
+	}
+	title := strings.ToLower(captureText(s.text, `(?is)<title(?:\s[^>]*)?>([^<]{1,512})</title>`))
+	if brand := titles[c.ID]; brand != "" && strings.Contains(title, brand) {
+		return s.result("page", "", "public")
+	}
+	if s.truncated {
+		return s.missing()
+	}
+	return s.result("unknown", "", "public")
+}
+
+func pageSignal(c check, s sample) Result {
+	evidence := s.path + "\n" + s.location
+	switch c.ID {
+	case "FXNOW", "Shudder", "NBATV", "FuboTV", "AcornTV", "DAnimeStore", "EroGameSpace", "MXPlayer", "Docplay", "Channel9", "Afreeca", "MyVideo":
+		evidence += "\n" + s.text
+	default:
+		if c.Kind == "public" {
+			evidence += "\n" + s.text
+		}
+	}
+	evidence = strings.ToLower(evidence)
+	for phrase := range strings.SplitSeq(strings.ToLower(c.Deny), ";") {
+		if phrase != "" && strings.Contains(evidence, phrase) {
+			return s.deny("")
+		}
+	}
+	if c.Kind == "public" {
+		return publicPage(c, s)
+	}
+	if s.status == 200 && strings.TrimSpace(s.text) != "" {
+		if c.ID == "FuboTV" && document(s.text) == nil {
+			return s.missing()
+		}
+		if c.ID != "FuboTV" && !strings.Contains(strings.ToLower(s.text[:min(16384, len(s.text))]), "<html") {
+			return s.missing()
+		}
+		return s.result("page", "", "reachable")
+	}
+	return s.missing()
+}
+
+func evaluate(c check, s sample) Result {
+	if r := s.failure(); r.Status != "" {
+		return r
+	}
+	switch c.Kind {
+	case "http", "head":
+		status := strconv.Itoa(s.status)
+		if oneOf(status, c.Deny) {
+			return s.result("no", "", "refused")
+		}
+		if oneOf(status, c.Allow) {
+			return s.result("page", "", "reachable")
+		}
+		return s.missing()
+	case "country":
+		return compareRegion(c, s)
+	case "json", "public_json":
+		return contract(c, s)
+	case "page", "public":
+		return pageSignal(c, s)
+	}
+	switch c.ID {
+	case "DisneyPlus":
+		return disney(s)
+	case "HBOMax":
+		return hbo(s)
+	case "YouTube_Premium":
+		return premium(s)
+	case "Google", "Gemini_location":
+		return googleLocation(s)
+	case "Claude":
+		if strings.Contains(s.path+s.location, "unavailable") {
+			return s.deny("")
+		}
+		if s.status == 200 && (strings.Contains(s.text, "Claude") || strings.HasPrefix(s.path, "/login")) {
+			return s.yes("")
+		}
+	case "PrimeVideo_Region":
+		if s.status == 200 {
+			return s.info(inlineCountry(s.text, "currentTerritory"))
+		}
+	case "Spotify":
+		if s.status == 200 {
+			return s.info(inlineCountry(s.text, "geoCountry"))
+		}
+	case "HuluUS":
+		if scalar(document(s.text), "error.name") == "GEO_BLOCKED" {
+			return s.deny("")
+		}
+		return publicPage(c, s)
+	case "iQYI_Region":
+		if s.status < 400 {
+			return s.info(s.cookieRegion("mod"))
+		}
+	case "Zee5":
+		if s.status < 400 {
+			return s.info(s.cookieRegion("country"))
+		}
+	case "Eurosport":
+		if s.status < 400 {
+			return s.info(s.cookieRegion("eurosport_country_code"))
+		}
+	case "Dazn":
+		doc := document(s.text)
+		cc := country(scalar(doc, "Region.GeolocatedCountry"))
+		switch scalar(doc, "Region.isAllowed") {
+		case "true":
+			if s.status == 200 {
+				return s.yes(cc)
+			}
+		case "false":
+			return s.deny(cc)
+		}
+	case "TVBAnywhere":
+		doc := document(s.text)
+		cc := country(scalar(doc, "country"))
+		if cc == "HK" && s.status == 200 {
+			return s.result("partial", cc, "mytv")
+		}
+		switch scalar(doc, "allow_in_this_country") {
+		case "true":
+			if s.status == 200 {
+				return s.yes(cc)
+			}
+		case "false":
+			return s.deny(cc)
+		}
+	case "BilibiliAnimeNew":
+		if s.status != 200 {
+			return s.missing()
+		}
+		doc := document(s.text)
+		v := scalar(doc, "data.country_code")
+		if v == "" {
+			v = scalar(doc, "country_code")
+		}
+		if cc := map[string]string{"86": "CN", "886": "TW", "852": "HK", "853": "MO"}[v]; cc != "" {
+			return s.yes(cc)
+		}
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return s.deny("")
+		}
+	case "YouTube_CDN":
+		if s.status == 200 {
+			return s.info(strings.ToUpper(captureText(s.text, `(?i)=>\s*(?:[a-z0-9_]+-)?([a-z]{3})[0-9]+`)))
+		}
+	case "Steam":
+		if s.status == 200 {
+			return s.info(strings.ToUpper(captureText(s.text, `(?i)priceCurrency["']?[^A-Za-z]{0,20}(?:content=["'])?([a-z]{3})\b`)))
+		}
+	case "Wikipedia_Editable":
+		var account struct {
+			Query struct {
+				UserInfo struct {
+					BlockID int
+					Rights  []string
+				}
+			}
+		}
+		if s.status == 200 && json.Unmarshal([]byte(s.text), &account) == nil {
+			u := account.Query.UserInfo
+			if u.BlockID > 0 {
+				return s.result("no", "", "blocked")
+			}
+			if slices.Contains(u.Rights, "edit") {
+				return s.yes("")
+			}
+		}
+	case "BBCiPLAYER":
+		if strings.Contains(s.text, "geolocation") {
+			return s.deny("")
+		}
+		if s.status == 200 && regexp.MustCompile(`"media"\s*:\s*\[\s*\{`).MatchString(s.text) {
+			return s.yes("")
+		}
+	case "Starz":
+		doc := document(s.text)
+		access, allowed, proxy := scalar(doc, "isAllowedAccess"), scalar(doc, "isAllowedCountry"), scalar(doc, "isKnownProxy")
+		if proxy == "true" {
+			return s.result("no", "", "proxy")
+		}
+		if allowed == "false" || access == "false" {
+			return s.deny("")
+		}
+		if access == "true" && allowed == "true" && proxy == "false" && s.status == 200 {
+			return s.yes("")
+		}
+		return publicPage(c, s)
+	case "AISPlay":
+		switch s.header.Get("X-Geo-Protection-System-Status") {
+		case "ALLOW":
+			if s.status == 200 {
+				return s.yes("")
+			}
+		case "BLOCK":
+			return s.deny("")
+		}
+	case "KBSDomestic", "KBSAmerican":
+		var config map[string]bool
+		if s.status == 200 && embedded(strings.ReplaceAll(s.text, `\"`, `"`), `"ipck"`, &config) {
+			if v, ok := config[strings.TrimPrefix(c.ID, "KBS")]; ok {
+				if v {
+					return s.yes("KR")
+				}
+				return s.deny("")
+			}
+		}
+	case "Molotov":
+		if v, ok := document(s.text).(bool); ok && s.status == 200 {
+			if v {
+				return s.yes("FR")
+			}
+			return s.deny("")
+		}
+	case "FOD":
+		var v struct {
+			Value   string `xml:",chardata"`
+			Allowed string `xml:"allowed"`
+		}
+		if s.status == 200 && xml.Unmarshal([]byte(s.text), &v) == nil {
+			switch strings.TrimSpace(v.Value + v.Allowed) {
+			case "true":
+				return s.yes("JP")
+			case "false":
+				return s.deny("")
+			}
+		}
+	case "Radiko":
+		if strings.Contains(s.text, `class="OUT"`) {
+			return s.deny("")
+		}
+		if s.status == 200 && strings.Contains(s.text, "JAPAN") {
+			return s.yes("JP")
+		}
+	case "RaiPlay":
+		if strings.Contains(s.text, "no_available") {
+			return s.deny("")
+		}
+		if s.status == 200 && strings.Contains(s.text, "<url") {
+			return s.yes("")
+		}
+	case "ABCiView":
+		if strings.Contains(s.text, "unavailable outside Australia") {
+			return s.deny("")
+		}
+		if s.status == 200 && scalar(document(s.text), "id") != "" {
+			return s.yes("AU")
+		}
+	case "meWATCH":
+		if strings.Contains(s.text, "location that is not permitted") {
+			return s.deny("")
+		}
+		var rows []struct{ Delivery string }
+		if s.status == 200 && json.Unmarshal([]byte(s.text), &rows) == nil && len(rows) > 0 && rows[0].Delivery != "" {
+			return s.yes("")
+		}
+	}
+	return s.missing()
+}

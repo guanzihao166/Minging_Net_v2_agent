@@ -20,7 +20,7 @@ func TestCompleteCatalog(t *testing.T) {
 	}
 	for _, c := range checks {
 		u, err := url.Parse(c.URL)
-		if err != nil || !destination(u) || seen[c.ID] || c.ID == "" || c.Kind == "" {
+		if err != nil || (!destination(u) && c.Kind != "retired" && c.Kind != "invalid") || seen[c.ID] || c.ID == "" || c.Kind == "" {
 			t.Fatal("invalid spec", c.ID)
 		}
 		seen[c.ID] = true
@@ -59,7 +59,8 @@ func TestSignals(t *testing.T) {
 		{"AbemaTV_IPTest", 200, `{"isoCountryCode":"JP"}`, "yes", "JP"},
 		{"TataPlay", 429, "", "unknown", ""},
 	} {
-		status, code := classify(byID[tc.id], sample{status: tc.status, text: tc.text})
+		r := runDetector(byID[tc.id], func(_, _, stage string) sample { return sample{status: tc.status, text: tc.text, stage: stage} })
+		status, code := r.Status, r.Code
 		if status != tc.want || code != tc.code {
 			t.Errorf("%s got %s/%s", tc.id, status, code)
 		}
@@ -70,7 +71,8 @@ type fakeTransport struct{ requests atomic.Int32 }
 
 func (f *fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.requests.Add(1)
-	if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || (r.Method != "GET" && r.Method != "HEAD") {
+	_, ct := postBody(r.URL.String())
+	if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || (r.Method != "GET" && r.Method != "HEAD" && (r.Method != "POST" || ct == "")) {
 		panic("unexpected request")
 	}
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("private page content")), Request: r}, nil
@@ -79,7 +81,7 @@ func TestBatch(t *testing.T) {
 	ft := &fakeTransport{}
 	r := collect(context.Background(), []int{4, 6}, func(int) *http.Client { return &http.Client{Transport: ft} })
 	raw, _ := json.Marshal(r)
-	if len(r.Results) != 360 || ft.requests.Load() < 360 || strings.Contains(string(raw), "private page") || len(raw) > 65536 {
+	if len(r.Results) != 360 || ft.requests.Load() < 332 || strings.Contains(string(raw), "private page") || len(raw) > 65536 {
 		t.Fatal("incomplete report")
 	}
 	for i, v := range r.Results {
@@ -105,7 +107,7 @@ func (f *capture) Do(_ context.Context, m, path string, value, out any) error {
 func TestCacheReplay(t *testing.T) {
 	dir := t.TempDir()
 	old := Report{CheckedAt: time.Now().UTC(), Results: make([]Result, 180)}
-	if err := save(dir+"/media-7.json", old); err != nil {
+	if err := save(dir+"/media-v2-7.json", old); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

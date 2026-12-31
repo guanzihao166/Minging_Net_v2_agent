@@ -53,6 +53,7 @@ func clientFor(family int) *http.Client {
 			if err != nil {
 				return nil, err
 			}
+			var lastErr error
 			for _, ip := range addrs {
 				if !public(ip) {
 					continue
@@ -61,11 +62,15 @@ func clientFor(family int) *http.Client {
 				if err == nil {
 					return conn, nil
 				}
+				lastErr = err
 				if ctx.Err() != nil {
 					break
 				}
 			}
-			return nil, errors.New("no public address")
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, &net.DNSError{Err: "no public address", IsNotFound: true}
 		},
 	}
 	return &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -147,7 +152,7 @@ func save(file string, r Report) error {
 // Run is intentionally not exposed by the management listener. A restart
 // replays the fresh snapshot instead of running another full set of checks.
 func Run(ctx context.Context, up uploader, stateDir string, serverID int64, ready func() bool) {
-	file := filepath.Join(stateDir, fmt.Sprintf("media-%d.json", serverID))
+	file := filepath.Join(stateDir, fmt.Sprintf("media-v2-%d.json", serverID))
 	var report Report
 	if data, err := os.ReadFile(file); err == nil {
 		if json.Unmarshal(data, &report) != nil || report.CheckedAt.After(time.Now()) || len(report.Results) < len(checks) {
