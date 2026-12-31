@@ -112,8 +112,8 @@ func TestOfflineParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		ID, Name, Want string
-		Samples        []struct {
+		ID, Name, Want, Reason, Stage string
+		Samples                       []struct {
 			Status               int
 			Text, Path, Location string
 		}
@@ -140,8 +140,8 @@ func TestOfflineParity(t *testing.T) {
 				return sample{stage: stage, status: v.Status, text: v.Text, path: v.Path, location: v.Location, redirected: v.Location != ""}
 			})
 			got := strings.TrimSpace(r.Status + " " + r.Code)
-			if len(tc.Samples) > 0 || got != tc.Want {
-				t.Fatalf("%s want %s", got, tc.Want)
+			if len(tc.Samples) > 0 || got != tc.Want || (tc.Reason != "" && r.Reason != tc.Reason) || (tc.Stage != "" && r.Stage != tc.Stage) {
+				t.Fatalf("%s/%s/%s want %s/%s/%s", got, r.Reason, r.Stage, tc.Want, tc.Reason, tc.Stage)
 			}
 		})
 	}

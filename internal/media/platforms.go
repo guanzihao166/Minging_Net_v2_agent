@@ -56,13 +56,20 @@ func netflix(a, b sample) Result {
 }
 
 func premium(s sample) Result {
-	if strings.Contains(s.text, "www.google.cn") || strings.HasPrefix(s.location, "www.google.cn/") {
+	if strings.Contains(s.text, "www.google.cn") || s.location == "www.google.cn" || strings.HasPrefix(s.location, "www.google.cn/") {
 		return s.deny("CN")
 	}
 	if s.status != 200 {
 		return s.missing()
 	}
-	cc := inlineCountry(s.text, "countryCode")
+	// The reference sed expression keeps the last quoted countryCode.
+	// Large pages can contain a different example market earlier on.
+	cc := ""
+	if i := strings.LastIndex(s.text, `"countryCode"`); i >= 0 {
+		cc = country(captureText(s.text[i:], `^"countryCode"\s*:\s*"([A-Za-z]{2})"`))
+	} else {
+		cc = inlineCountry(s.text, "countryCode")
+	}
 	if cc != "" || strings.Contains(s.text, "purchaseButtonOverride") || strings.Contains(s.text, "Start trial") {
 		return s.yes(cc)
 	}
@@ -78,6 +85,44 @@ func embedded(text, marker string, dst any) bool {
 		return false
 	}
 	return json.NewDecoder(strings.NewReader(strings.TrimLeft(rest, " \t\r\n:="))).Decode(dst) == nil
+}
+
+// Bind location and support to the same response object. Marketing entries
+// elsewhere on the page must not supply the country for a support flag.
+type disneyLocation struct {
+	CountryCode         string
+	InSupportedLocation *bool
+}
+
+func disneySignal(text string) (string, *bool) {
+	if !strings.Contains(text, `"inSupportedLocation"`) {
+		return "", nil
+	}
+	var response struct {
+		disneyLocation
+		Location disneyLocation
+		Data     struct {
+			Me struct {
+				Session struct {
+					Location            disneyLocation
+					InSupportedLocation *bool
+				}
+			}
+		}
+	}
+	if json.Unmarshal([]byte(text), &response) != nil {
+		return "", nil
+	}
+	session := response.Data.Me.Session
+	if session.Location.InSupportedLocation == nil {
+		session.Location.InSupportedLocation = session.InSupportedLocation
+	}
+	for _, loc := range []disneyLocation{session.Location, response.Location, response.disneyLocation} {
+		if cc := country(loc.CountryCode); cc != "" && loc.InSupportedLocation != nil {
+			return cc, loc.InSupportedLocation
+		}
+	}
+	return "", nil
 }
 
 func disney(s sample) Result {
@@ -115,10 +160,12 @@ func disney(s sample) Result {
 			}
 		}
 	}
-	if explicit := captureText(s.text, `"inSupportedLocation"\s*:\s*(true|false)\b`); explicit != "" {
-		support = explicit
-		if cc == "" {
-			cc = inlineCountry(s.text, "countryCode")
+	if code, flag := disneySignal(s.text); flag != nil {
+		cc = code
+		if *flag {
+			support = "true"
+		} else {
+			support = "false"
 		}
 	}
 	switch {
@@ -136,9 +183,9 @@ func disney(s sample) Result {
 }
 
 func hbo(s sample) Result {
-	cc := s.cookieRegion("countryCode")
+	cc := inlineCountry(s.text, "currentLocationTerritory")
 	if cc == "" {
-		cc = inlineCountry(s.text, "currentLocationTerritory")
+		cc = s.cookieRegion("countryCode")
 	}
 	if cc == "" {
 		cc = inlineCountry(s.text, "homeMarket")
@@ -152,9 +199,6 @@ func hbo(s sample) Result {
 	if cc == "" {
 		return s.missing()
 	}
-	if regexp.MustCompile(`"(?:isVPN|isVpn)"\s*:\s*true\b`).MatchString(s.text) {
-		return s.result("no", cc, "proxy")
-	}
 	var locales []string
 	embedded(s.text, `"availableLocales"`, &locales)
 	markets := map[string]bool{}
@@ -166,11 +210,16 @@ func hbo(s sample) Result {
 	for _, m := range regexp.MustCompile(`"url"\s*:\s*"/([a-z]{2})/[a-z]{2}"`).FindAllStringSubmatch(s.text, -1) {
 		markets[country(m[1])] = true
 	}
+	// An excluded market takes precedence over the VPN diagnostic.
+	// A partial market list is not evidence of exclusion.
+	if !markets[cc] && len(markets) >= 10 && !s.truncated {
+		return s.deny(cc)
+	}
+	if regexp.MustCompile(`"(?:isVPN|isVpn)"\s*:\s*true\b`).MatchString(s.text) {
+		return s.result("no", cc, "proxy")
+	}
 	if markets[cc] {
 		return s.yes(cc)
-	}
-	if len(markets) >= 10 && !s.truncated {
-		return s.deny(cc)
 	}
 	return s.info(cc)
 }
@@ -267,7 +316,7 @@ func openAI(c check, get request) Result {
 	if r := web.failure(); r.Status != "" {
 		return r
 	}
-	redirect := web.redirected || web.location != ""
+	redirect := web.redirected || (web.status >= 300 && web.status < 400 && web.location != "")
 	if strings.Contains(web.location+web.path, "unsupported_country") {
 		return web.deny("")
 	}
@@ -282,19 +331,22 @@ func openAI(c check, get request) Result {
 			CF json.RawMessage `json:"cf_details"`
 		}
 		_ = json.Unmarshal([]byte(ios.text), &details)
+		blocked := strings.Contains(ios.text, "blocked_why_headline")
+		unsupported := strings.Contains(ios.text, "unsupported_country_region_territory")
+		isp := strings.Contains(string(details.CF), "(1)") || strings.Contains(string(details.CF), "(2)")
+		// The web redirect selects the branch before mobile markers.
+		// Keep explicit app refusal visible, without denying the web result.
 		switch {
-		case strings.Contains(ios.text, "blocked_why_headline"):
+		case !redirect && blocked:
 			return ios.result("no", "", "blocked")
-		case strings.Contains(ios.text, "unsupported_country_region_territory"):
+		case !redirect && unsupported:
 			return ios.deny("")
-		case strings.Contains(string(details.CF), "(1)") || strings.Contains(string(details.CF), "(2)"):
+		case isp:
 			if !redirect {
 				return ios.result("no", "", "isp")
 			}
 			partial = &ios
-		case ios.status == 403:
-			// A refusal from the app endpoint alone is not proof that the
-			// country is unsupported. Preserve the web/app distinction.
+		case blocked || unsupported || ios.status == 403:
 			if !redirect {
 				return ios.result("no", "", "blocked")
 			}

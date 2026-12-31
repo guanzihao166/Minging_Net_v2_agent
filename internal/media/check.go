@@ -107,6 +107,8 @@ func networkReason(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &n) && n.Timeout():
 		return "timeout"
+	case errors.Is(err, errNoAAAA):
+		return "no_aaaa"
 	case errors.As(err, &dns):
 		return "dns"
 	case errors.As(err, &cert) || errors.As(err, &record) || strings.Contains(err.Error(), "tls:"):
@@ -161,7 +163,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if content != "" {
 		req.Header.Set("Content-Type", content)
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.15 (regional availability check)")
+	req.Header.Set("User-Agent", "MingingNet/0.3.16 (regional availability check)")
 	lang := "en-US"
 	if stage == "premium" {
 		lang = "en"

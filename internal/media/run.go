@@ -39,6 +39,31 @@ func destination(u *url.URL) bool {
 	return u.Scheme == "https" && u.User == nil && u.Port() == "" && u.Hostname() != ""
 }
 
+var errNoAAAA = errors.New("no IPv6 record for a public IPv4 host")
+
+type lookupFn func(context.Context, string, string) ([]netip.Addr, error)
+
+// Only distinguish missing AAAA after an explicit negative lookup and a
+// public A record for the SAME host. Never dial an IPv4 fallback for IPv6.
+func resolve(ctx context.Context, family int, host string, lookup lookupFn) ([]netip.Addr, error) {
+	addrs, err := lookup(ctx, fmt.Sprintf("ip%d", family), host)
+	var dns *net.DNSError
+	if family != 6 || len(addrs) > 0 || !errors.As(err, &dns) || !dns.IsNotFound || dns.Timeout() || dns.IsTemporary || ctx.Err() != nil {
+		return addrs, err
+	}
+	confirm, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	v4, other := lookup(confirm, "ip4", host)
+	if other == nil {
+		for _, addr := range v4 {
+			if addr.Is4() && public(addr) {
+				return nil, errNoAAAA
+			}
+		}
+	}
+	return nil, err
+}
+
 func clientFor(family int) *http.Client {
 	dialer := net.Dialer{Timeout: 4 * time.Second}
 	tr := &http.Transport{
@@ -49,7 +74,7 @@ func clientFor(family int) *http.Client {
 			if err != nil || port != "443" {
 				return nil, errors.New("invalid endpoint")
 			}
-			addrs, err := net.DefaultResolver.LookupNetIP(ctx, fmt.Sprintf("ip%d", family), host)
+			addrs, err := resolve(ctx, family, host, net.DefaultResolver.LookupNetIP)
 			if err != nil {
 				return nil, err
 			}
@@ -152,10 +177,36 @@ func save(file string, r Report) error {
 // Run is intentionally not exposed by the management listener. A restart
 // replays the fresh snapshot instead of running another full set of checks.
 func Run(ctx context.Context, up uploader, stateDir string, serverID int64, ready func() bool) {
-	file := filepath.Join(stateDir, fmt.Sprintf("media-v5-%d.json", serverID))
+	run(ctx, up, stateDir, serverID, ready, func(job context.Context) Report {
+		return collect(job, families(), clientFor)
+	})
+}
+
+// Only replay complete snapshots in the deterministic order emitted by collect.
+// An incomplete IPv6 tail or repeated ID would cause an hour of rejected retries.
+func reusable(report Report, now time.Time) bool {
+	n := len(checks)
+	if report.CheckedAt.After(now) || !report.CheckedAt.After(now.Add(-time.Hour)) ||
+		(len(report.Results) != n && len(report.Results) != 2*n) {
+		return false
+	}
+	for i, r := range report.Results {
+		family := 4
+		if i >= n {
+			family = 6
+		}
+		if r.ID != checks[i%n].ID || r.Family != family || r.Status == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func run(ctx context.Context, up uploader, stateDir string, serverID int64, ready func() bool, observe func(context.Context) Report) {
+	file := filepath.Join(stateDir, fmt.Sprintf("media-v6-%d.json", serverID))
 	var report Report
 	if data, err := os.ReadFile(file); err == nil {
-		if json.Unmarshal(data, &report) != nil || report.CheckedAt.After(time.Now()) || len(report.Results) < len(checks) {
+		if json.Unmarshal(data, &report) != nil || !reusable(report, time.Now()) {
 			report = Report{}
 		}
 	}
@@ -170,7 +221,7 @@ func Run(ctx context.Context, up uploader, stateDir string, serverID int64, read
 		if !time.Now().Before(next) {
 			next = time.Now().Add(time.Hour)
 			job, cancel := context.WithTimeout(ctx, 10*time.Minute)
-			report = collect(job, families(), clientFor)
+			report = observe(job)
 			err := job.Err()
 			cancel()
 			if err != nil {
