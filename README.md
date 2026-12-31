@@ -58,3 +58,9 @@ Go 1.27：`CGO_ENABLED=0 go build -tags with_gvisor ./cmd/agent`。测试：`go 
 核心固定官方 sing-box v1.14.4（GPL-3.0-or-later）与 Xray-core v26.11.9（MPL-2.0，提交 676eaf6）。Agent 整体以 GPL-3.0-or-later 提供，MPL-2.0 部分的源码随对应源码包一并提供；面板通过独立 HTTP 协议通信。Agent 源码仓库公开，源码与许可证同时随发行包提供。
 
 回环实连与持续集成不替代生产公网、容量和各发行版安装验收。主项目 `docs/ACCEPTANCE.md` 记录实际证据及尚待通过的项目。Shadowrocket 与 V2Ray 的协议能力不同，订阅格式按支持范围输出。
+
+## 0.3.11 · 定时流媒体参考结果
+
+首次同步有效入站后，在独立任务中每小时检查一次。每个地址族最多 6 个并发，按可用网络分别测量 IPv4 和 IPv6。目的地仅来自内置 checks.json，公开 HTTPS、GET/HEAD，不使用账号、第三方令牌、Cookie 或下载媒体。拒绝本地网络和跨站跳转。无用户触发入口。只上报项目编号、地址族、判定和地区/币种/分发点短码；启动时复用一小时内的上报缓存。
+
+参考 1-stream/RegionRestrictionCheck 的 ef841d0 检测范围，独立 Go 实现。180 个探测项包括 19 个上游未在常规菜单调用的项目。检查模式：signal/header 为显式标志，country 为指定地区，http/head/page 为有限的响应或页面信号，info/territory/currency/cdn 为环境信息。public 项使用公开页面替代原有登录、设备授权、付费或已失效接口，只有明确标志才能判断；接口不匹配、限流或挑战页返回未知。结果不代表实际可播放。

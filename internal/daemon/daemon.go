@@ -9,6 +9,7 @@ import (
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/control"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/engine"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/journal"
+	"github.com/guanzihao166/Minging_Net_v2_agent/internal/media"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/meter"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/realityprobe"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/wire"
@@ -137,6 +138,10 @@ func Run(ctx context.Context, c control.Config, version string) error {
 		d.error("")
 	}
 	syncConfig()
+	go media.Run(ctx, client, c.StateDirectory, c.ServerID, func() bool {
+		snapshot := d.engine.Snapshot()
+		return len(snapshot.Inbounds) > 0 && snapshot.ValidUntil.After(time.Now())
+	})
 	for {
 		select {
 		case <-ctx.Done():
