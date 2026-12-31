@@ -49,7 +49,7 @@ func contract(c check, s sample) Result {
 	doc := document(s.text)
 	value := scalar(doc, c.Field)
 	cc := country(scalar(doc, c.Region))
-	if c.ID == "ViuTV" && value == "MISSING_INPUT" {
+	if (c.ID == "ViuTV" || c.ID == "NowE") && value == "MISSING_INPUT" {
 		return s.result("unknown", "", "endpoint")
 	}
 	if c.ID == "MyTVSuper" {
@@ -62,7 +62,7 @@ func contract(c check, s sample) Result {
 		return s.result("no", "", "blocked")
 	}
 	if c.ID == "MYTV" && value == "500" {
-		return s.result("unknown", "", "http")
+		return s.result("unknown", "", "service_error")
 	}
 	if c.ID == "SlingTV" && cc == "" {
 		cc = map[string]string{"HKG": "HK", "USA": "US", "SGP": "SG", "JPN": "JP", "TWN": "TW", "GBR": "GB", "CAN": "CA", "AUS": "AU", "CHN": "CN", "DEU": "DE", "KOR": "KR"}[strings.ToUpper(scalar(doc, "country"))]
@@ -75,7 +75,7 @@ func contract(c check, s sample) Result {
 	if oneOf(value, c.Deny) {
 		return s.deny(cc)
 	}
-	if s.status == 200 && oneOf(value, c.Allow) {
+	if (s.status == 200 || c.ID == "wowow" && (s.status == 401 || s.status == 403)) && oneOf(value, c.Allow) {
 		return s.yes(cc)
 	}
 	if c.Kind == "public_json" && doc == nil {
@@ -140,38 +140,32 @@ func publicPage(c check, s sample) Result {
 	return s.result("unknown", "", "public")
 }
 
-func pageSignal(c check, s sample) Result {
-	evidence := s.path + "\n" + s.location
-	switch c.ID {
-	case "FXNOW", "Shudder", "NBATV", "FuboTV", "AcornTV", "DAnimeStore", "EroGameSpace", "MXPlayer", "Docplay", "Channel9", "Afreeca", "MyVideo":
-		evidence += "\n" + s.text
-	default:
-		if c.Kind == "public" {
-			evidence += "\n" + s.text
-		}
+func publicSignal(c check, s sample) Result {
+	if c.ID == "MaoriTV" && s.location == "www.maoriplus.co.nz" {
+		return s.result("page", "", "moved")
 	}
-	evidence = strings.ToLower(evidence)
+	if c.ID == "DiscoveryPlus" && s.status == 404 {
+		return s.result("invalid", "", "endpoint")
+	}
+	evidence := strings.ToLower(s.path + "\n" + s.location + "\n" + s.text)
 	for phrase := range strings.SplitSeq(strings.ToLower(c.Deny), ";") {
 		if phrase != "" && strings.Contains(evidence, phrase) {
 			return s.deny("")
 		}
 	}
-	if c.Kind == "public" {
-		return publicPage(c, s)
-	}
-	if s.status == 200 && strings.TrimSpace(s.text) != "" {
-		if c.ID == "FuboTV" && document(s.text) == nil {
-			return s.missing()
-		}
-		if c.ID != "FuboTV" && !strings.Contains(strings.ToLower(s.text[:min(16384, len(s.text))]), "<html") {
-			return s.missing()
-		}
-		return s.result("page", "", "reachable")
-	}
-	return s.missing()
+	return publicPage(c, s)
 }
 
 func evaluate(c check, s sample) Result {
+	// These endpoints assign opposite meanings to the same HTTP status.
+	if s.status == 500 && s.reason == "" {
+		switch c.ID {
+		case "mora":
+			return s.result("no", "", "http_rule")
+		case "BeinConnect":
+			return s.result("page", "", "http_rule")
+		}
+	}
 	if r := s.failure(); r.Status != "" {
 		// Some upstream checks deliberately classify only a particular HTTP
 		// response. Retain the challenge diagnosis, never infer geo from it.
@@ -194,8 +188,10 @@ func evaluate(c check, s sample) Result {
 		return compareRegion(c, s)
 	case "json", "public_json":
 		return contract(c, s)
-	case "page", "public":
-		return pageSignal(c, s)
+	case "page":
+		return marketPage(c, s)
+	case "public":
+		return publicSignal(c, s)
 	}
 	switch c.ID {
 	case "DisneyPlus":
@@ -227,6 +223,9 @@ func evaluate(c check, s sample) Result {
 			return s.info(inlineCountry(s.text, "geoCountry"))
 		}
 	case "HuluUS":
+		if s.location == "www.disneyplus.com/" {
+			return s.result("page", "", "moved")
+		}
 		if scalar(document(s.text), "error.name") == "GEO_BLOCKED" {
 			return s.deny("")
 		}
@@ -305,9 +304,7 @@ func evaluate(c check, s sample) Result {
 			return s.deny("")
 		}
 	case "YouTube_CDN":
-		if s.status == 200 {
-			return s.info(strings.ToUpper(captureText(s.text, `(?i)=>\s*(?:[a-z0-9_]+-)?([a-z]{3})[0-9]+`)))
-		}
+		return cdnLocation(s)
 	case "Steam":
 		if s.status == 200 {
 			return s.info(strings.ToUpper(captureText(s.text, `(?i)priceCurrency["']?[^A-Za-z]{0,20}(?:content=["'])?([a-z]{3})\b`)))

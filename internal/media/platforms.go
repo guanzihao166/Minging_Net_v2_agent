@@ -305,6 +305,9 @@ func openAI(c check, get request) Result {
 		}
 	}
 	if !redirect {
+		if web.status == 403 {
+			return web.result("no", "", "blocked")
+		}
 		if web.status >= 400 {
 			return web.missing()
 		}
@@ -417,6 +420,9 @@ func hotstar(c check, get request) Result {
 		return r
 	}
 	loc := country(strings.Trim(page.path, "/"))
+	if page.status == 200 && loc == "" && page.path == "/" {
+		return page.deny(cc)
+	}
 	if loc == "" || page.status != 200 {
 		return page.missing()
 	}

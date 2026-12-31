@@ -40,10 +40,10 @@ type Result struct {
 }
 
 type sample struct {
-	status                              int
-	text, path, location, reason, stage string
-	header                              http.Header
-	redirected, truncated               bool
+	status                                    int
+	text, path, location, reason, stage, host string
+	header                                    http.Header
+	redirected, truncated                     bool
 }
 
 func (s sample) result(status, code, why string) Result {
@@ -130,6 +130,12 @@ func postBody(target string) (string, string) {
 		return `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`, "application/x-www-form-urlencoded"
 	case daznURL:
 		return `{"LandingPageKey":"generic","Languages":"zh-CN,zh,en","Platform":"web","PlatformAttributes":{},"Manufacturer":"","PromoCode":"","Version":"2"}`, "application/json"
+	case "https://mapi.wowow.co.jp/api/v1/playback/auth":
+		return `{"meta_id":81174}`, "application/json"
+	case "https://api.viu.now.com/p8/3/getLiveURL":
+		return `{"contentId":"099","contentType":"Channel","channelno":"099","mode":"prod","deviceType":"ANDROID_WEB"}`, "application/json"
+	case "https://webtvapi.nowe.com/16/1/getVodURL":
+		return `{"contentId":"202105121370235","contentType":"Vod","deviceType":"WEB"}`, "application/json"
 	case "https://webapi.mytv.vn/api/v1/movie/138546/play":
 		return "partition=1", "application/x-www-form-urlencoded"
 	case "https://if.lemino.docomo.ne.jp/v1/user/delivery/watch/ready", tiktokURL:
@@ -157,7 +163,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if content != "" {
 		req.Header.Set("Content-Type", content)
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.13 (regional availability check)")
+	req.Header.Set("User-Agent", "MingingNet/0.3.14 (regional availability check)")
 	lang := "en-US"
 	if stage == "premium" {
 		lang = "en"
@@ -192,6 +198,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 		return s
 	}
 	defer resp.Body.Close()
+	s.host = resp.Request.URL.Hostname()
 	s.status, s.header, s.path = resp.StatusCode, resp.Header, resp.Request.URL.EscapedPath()
 	if loc, err := url.Parse(resp.Header.Get("Location")); err == nil {
 		s.location = loc.Hostname() + loc.EscapedPath()
@@ -271,6 +278,8 @@ func runDetector(c check, get request) Result {
 		return copilot(c, get)
 	case "Tiktok":
 		return tiktok(c, get)
+	case "Viaplay":
+		return viaplay(c, get)
 	case "HotStar":
 		return hotstar(c, get)
 	}
@@ -282,7 +291,7 @@ func runDetector(c check, get request) Result {
 		stage = "api"
 	}
 	switch c.ID {
-	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV":
+	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV", "ViuTV", "NowE", "wowow":
 		method, stage = "POST", "api"
 	case "Wikipedia_Editable", "BilibiliAnimeNew", "TVBAnywhere", "ABCiView", "BBCiPLAYER", "meWATCH":
 		stage = "api"
@@ -292,7 +301,9 @@ func runDetector(c check, get request) Result {
 		stage = "premium"
 	case "PrimeVideo_Region":
 		stage = "territory"
-	case "iQYI_Region", "Eurosport", "Crackle":
+	case "SkyShowTime":
+		stage = "headers"
+	case "iQYI_Region", "Eurosport", "Crackle", "CoupangPlay":
 		method, stage = "HEAD", "headers"
 	}
 	return evaluate(c, get(method, c.URL, stage))

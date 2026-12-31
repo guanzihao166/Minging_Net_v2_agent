@@ -152,7 +152,7 @@ func save(file string, r Report) error {
 // Run is intentionally not exposed by the management listener. A restart
 // replays the fresh snapshot instead of running another full set of checks.
 func Run(ctx context.Context, up uploader, stateDir string, serverID int64, ready func() bool) {
-	file := filepath.Join(stateDir, fmt.Sprintf("media-v3-%d.json", serverID))
+	file := filepath.Join(stateDir, fmt.Sprintf("media-v4-%d.json", serverID))
 	var report Report
 	if data, err := os.ReadFile(file); err == nil {
 		if json.Unmarshal(data, &report) != nil || report.CheckedAt.After(time.Now()) || len(report.Results) < len(checks) {

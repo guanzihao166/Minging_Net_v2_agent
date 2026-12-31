@@ -138,7 +138,7 @@
   {"id": "KBSDomestic", "url": "https://vod.kbs.co.kr/index.html?source=episode&sname=vod&stype=vod&program_code=T2022-0690&program_id=PS-2022164275-01-000", "kind": "platform"},
   {"id": "PandaTV", "url": "https://api.pandalive.co.kr/v1/live/play", "kind": "http", "allow": "400", "deny": "403"},
   {"id": "BGlobalSEA", "url": "https://api.bilibili.tv/intl/gateway/web/playurl?s_locale=en_US&platform=web&ep_id=347666", "kind": "json", "field": "code", "allow": "0", "deny": "-10403;-403"},
-  {"id": "meWATCH", "url": "https://cdn.mewatch.sg/api/items/362414/videos?delivery=stream%2Cprogressive&ff=idp%2Cldp%2Crpt%2Ccd&lang=en", "kind": "platform"},
+  {"id": "meWATCH", "url": "https://cdn.mewatch.sg/api/items/362414/videos?delivery=stream%2Cprogressive&ff=idp%2Cldp%2Crpt%2Ccd&lang=en&resolution=External&segments=all", "kind": "platform"},
   {"id": "StarhubTVPlus", "url": "https://ucdn.starhubgo.com/bpk-tv/HubSensasiHD/output/manifest.mpd", "kind": "head", "allow": "200", "deny": "403"},
   {"id": "AISPlay", "url": "https://49-231-37-237-rewriter.ais-vidnt.com/ais/play/origin/VOD/playlist/ais-yMzNH1-bGUxc/index.m3u8", "kind": "header"},
   {"id": "BGlobalTH", "url": "https://api.bilibili.tv/intl/gateway/web/playurl?s_locale=en_US&platform=web&ep_id=10077726", "kind": "json", "field": "code", "allow": "0", "deny": "-10403;-403"},
