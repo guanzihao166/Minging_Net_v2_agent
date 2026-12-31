@@ -43,6 +43,8 @@ func TestSnapshotBoundary(t *testing.T) {
 type timedUploader struct {
 	deliveries []time.Time
 	checked    []time.Time
+	stopAt     int
+	stop       context.CancelFunc
 }
 
 func (u *timedUploader) Do(_ context.Context, m, path string, body, _ any) error {
@@ -54,53 +56,45 @@ func (u *timedUploader) Do(_ context.Context, m, path string, body, _ any) error
 	if len(u.deliveries) == 1 {
 		return errors.New("simulated failure")
 	}
+	if len(u.deliveries) == u.stopAt {
+		u.stop()
+	}
 	return nil
 }
 
 func TestHourlyRetryAndRestart(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
+		// The scheduler and recorder run on this goroutine. The virtual clock
+		// advances when pause blocks, not by racing a test goroutine.
+		start := time.Now()
 		up := new(timedUploader)
 		var probes []time.Time
-		active := false
 		observe := func(ctx context.Context) Report {
 			probes = append(probes, time.Now())
 			return snapshot(time.Now().UTC(), 4, 6)
 		}
-		start := func() context.CancelFunc {
-			ctx, stop := context.WithCancel(t.Context())
-			go run(ctx, up, dir, 7, func() bool { return active }, observe)
-			synctest.Wait()
-			return stop
+		session := func(stopAt int) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Hour)
+			defer cancel()
+			up.stopAt, up.stop = stopAt, cancel
+			run(ctx, up, dir, 7, func() bool { return time.Since(start) >= time.Minute }, observe)
+			if len(up.checked) != stopAt {
+				t.Fatal("upload count", len(up.checked), stopAt)
+			}
 		}
-		advance := func(d time.Duration) { time.Sleep(d); synctest.Wait() }
-		stop := start()
-		defer stop()
-		if len(probes) != 0 {
-			t.Fatal("probe before ready")
+		session(2)
+		if len(probes) != 1 || probes[0].Sub(start) != time.Minute || !up.checked[0].Equal(up.checked[1]) || up.deliveries[1].Sub(up.deliveries[0]) != time.Minute {
+			t.Fatal("readiness or retry", probes, up.checked)
 		}
-		active = true
-		advance(time.Minute)
-		advance(time.Minute)
-		if len(probes) != 1 || len(up.checked) != 2 || !up.checked[0].Equal(up.checked[1]) || up.deliveries[1].Sub(up.deliveries[0]) != time.Minute {
-			t.Fatal("retry did not reuse snapshot", probes, up)
+		time.Sleep(20 * time.Minute)
+		restart := time.Now()
+		session(5)
+		if !up.deliveries[2].Equal(restart) || !up.checked[2].Equal(probes[0]) {
+			t.Fatal("restart replay", probes, up.checked)
 		}
-		advance(20 * time.Minute)
-		stop()
-		synctest.Wait()
-		stop = start()
-		defer stop()
-		if len(probes) != 1 || len(up.checked) != 3 || !up.checked[2].Equal(probes[0]) {
-			t.Fatal("restart replay", probes, up)
-		}
-		advance(39*time.Minute - time.Second)
-		if len(probes) != 1 {
-			t.Fatal("early probe")
-		}
-		advance(time.Second)
-		advance(time.Hour)
-		if len(probes) != 3 || len(up.checked) != 5 || probes[1].Sub(probes[0]) != time.Hour || probes[2].Sub(probes[1]) != time.Hour {
-			t.Fatal("schedule", probes, up)
+		if len(probes) != 3 || probes[1].Sub(probes[0]) != time.Hour || probes[2].Sub(probes[1]) != time.Hour || !up.checked[3].Equal(probes[1]) || !up.checked[4].Equal(probes[2]) {
+			t.Fatal("schedule", probes, up.checked)
 		}
 	})
 }
