@@ -134,8 +134,6 @@ func postBody(target string) (string, string) {
 		return `{"meta_id":81174}`, "application/json"
 	case "https://api.viu.now.com/p8/3/getLiveURL":
 		return `{"contentId":"099","contentType":"Channel","channelno":"099","mode":"prod","deviceType":"ANDROID_WEB"}`, "application/json"
-	case "https://webtvapi.nowe.com/16/1/getVodURL":
-		return `{"contentId":"202105121370235","contentType":"Vod","deviceType":"WEB"}`, "application/json"
 	case "https://webapi.mytv.vn/api/v1/movie/138546/play":
 		return "partition=1", "application/x-www-form-urlencoded"
 	case "https://if.lemino.docomo.ne.jp/v1/user/delivery/watch/ready", tiktokURL:
@@ -163,7 +161,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if content != "" {
 		req.Header.Set("Content-Type", content)
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.14 (regional availability check)")
+	req.Header.Set("User-Agent", "MingingNet/0.3.15 (regional availability check)")
 	lang := "en-US"
 	if stage == "premium" {
 		lang = "en"
@@ -291,9 +289,9 @@ func runDetector(c check, get request) Result {
 		stage = "api"
 	}
 	switch c.ID {
-	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV", "ViuTV", "NowE", "wowow":
+	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV", "ViuTV", "wowow":
 		method, stage = "POST", "api"
-	case "Wikipedia_Editable", "BilibiliAnimeNew", "TVBAnywhere", "ABCiView", "BBCiPLAYER", "meWATCH":
+	case "Wikipedia_Editable", "BilibiliAnimeNew", "TVBAnywhere", "ABCiView", "BBCiPLAYER", "meWATCH", "Crave":
 		stage = "api"
 	case "DisneyPlus", "HBOMax":
 		stage = "market"

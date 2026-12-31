@@ -130,6 +130,11 @@ func marketPage(c check, s sample) Result {
 		if cc == "" {
 			return s.missing()
 		}
+		// The script reads the final URL even when the signup page has
+		// disappeared. Preserve the market without claiming playback.
+		if s.status == 404 {
+			return s.result("info", cc, "endpoint")
+		}
 	case "BritBox":
 		cc = pathRegion(path)
 		if strings.Contains(landing, "locationnotvalidated") {
@@ -173,6 +178,13 @@ func marketPage(c check, s sample) Result {
 			return s.deny("")
 		}
 		if !strings.Contains(s.text, "18歳") {
+			return s.missing()
+		}
+	case "ClipTV":
+		if strings.Contains(s.text, c.Deny) {
+			return s.deny("")
+		}
+		if !body("clip tv") && !body("cliptv") {
 			return s.missing()
 		}
 	case "FuboTV":

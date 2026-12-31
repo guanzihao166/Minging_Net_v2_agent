@@ -49,7 +49,7 @@ func contract(c check, s sample) Result {
 	doc := document(s.text)
 	value := scalar(doc, c.Field)
 	cc := country(scalar(doc, c.Region))
-	if (c.ID == "ViuTV" || c.ID == "NowE") && value == "MISSING_INPUT" {
+	if c.ID == "ViuTV" && value == "MISSING_INPUT" {
 		return s.result("unknown", "", "endpoint")
 	}
 	if c.ID == "MyTVSuper" {
@@ -74,6 +74,11 @@ func contract(c check, s sample) Result {
 	}
 	if oneOf(value, c.Deny) {
 		return s.deny(cc)
+	}
+	// As in the reference, honor the explicit readiness code even on HTTP 400.
+	// An arbitrary error or an unrecognized code must not count as a pass.
+	if c.ID == "Lemino" && s.status == 400 && value == "WEBW300100" {
+		return s.yes("")
 	}
 	if (s.status == 200 || c.ID == "wowow" && (s.status == 401 || s.status == 403)) && oneOf(value, c.Allow) {
 		return s.yes(cc)
@@ -122,8 +127,8 @@ func compareRegion(c check, s sample) Result {
 // These legacy menus have only a public landing page, not a playback API.
 // Only a recognisable title can establish page reachability, never playback.
 var titles = map[string]string{
-	"NetflixCDN": "fast.com", "Fox": "fox", "EPIX": "mgm+", "encoreTVB": "encoretvb", "Crave": "crave", "SkyGo": "sky", "Joyn": "joyn", "SKY_DE": "sky", "NLZIET": "nlziet", "BahamutAnime": "動畫瘋", "ofiii": "ofiii", "TVer": "tver", "VideoMarket": "ビデオマーケット", "RakutenMagazine": "楽天マガジン", "Stan": "stan", "7plus": "7plus", "NeonTV": "neon", "MaoriTV": "māori", "Wavve": "wavve", "Tving": "tving", "ClipTV": "clip tv", "GalaxyPlay": "galaxy play", "EurosportRO": "eurosport", "DMM": "dmm", "MegogoTV": "megogo", "SpotvNow": "spotv", "VTVcab": "vtvcab",
-	"DiscoveryPlus": "discovery", "DiscoveryPlusUK": "discovery", "ESPNPlus": "espn", "4GTV": "4gtv", "TV360": "tv360", "NaverTV": "naver", "TrueID": "trueid", "SetantaSports": "setanta", "MathsSpot": "mathsspot", "videoland": "videoland", "NPO_Start_Plus": "npo", "HuluUS": "hulu", "Starz": "starz",
+	"NetflixCDN": "fast.com", "Fox": "fox", "EPIX": "mgm+", "encoreTVB": "encoretvb", "SkyGo": "sky", "Joyn": "joyn", "SKY_DE": "sky", "NLZIET": "nlziet", "BahamutAnime": "動畫瘋", "ofiii": "ofiii", "TVer": "tver", "VideoMarket": "ビデオマーケット", "RakutenMagazine": "楽天マガジン", "Stan": "stan", "7plus": "7plus", "NeonTV": "neon", "MaoriTV": "māori", "Wavve": "wavve", "Tving": "tving", "GalaxyPlay": "galaxy play", "EurosportRO": "eurosport", "DMM": "dmm", "MegogoTV": "megogo", "SpotvNow": "spotv", "VTVcab": "vtvcab",
+	"DiscoveryPlus": "discovery", "DiscoveryPlusUK": "discovery", "ESPNPlus": "espn", "4GTV": "4gtv", "TV360": "tv360", "TrueID": "trueid", "SetantaSports": "setanta", "MathsSpot": "mathsspot", "videoland": "videoland", "NPO_Start_Plus": "npo", "HuluUS": "hulu", "Starz": "starz",
 }
 
 func publicPage(c check, s sample) Result {
@@ -131,6 +136,12 @@ func publicPage(c check, s sample) Result {
 		return s.missing()
 	}
 	title := strings.ToLower(captureText(s.text, `(?is)<title(?:\s[^>]*)?>([^<]{1,512})</title>`))
+	if c.ID == "MathsSpot" && strings.Contains(title, "now.gg mobile cloud") {
+		return s.result("page", "", "moved")
+	}
+	if c.ID == "TVer" && strings.Contains(s.text, `id="__NEXT_DATA__"`) && strings.Contains(s.text, "tver.jp") && strings.Contains(s.text, "TVer") {
+		return s.result("page", "", "public")
+	}
 	if brand := titles[c.ID]; brand != "" && strings.Contains(title, brand) {
 		return s.result("page", "", "public")
 	}
@@ -240,10 +251,13 @@ func evaluate(c check, s sample) Result {
 				if cookie.Name != "mod" {
 					continue
 				}
-				if cookie.Value == "intl" {
+				if strings.EqualFold(cookie.Value, "intl") {
 					return s.deny(cc)
 				}
-				if locale := country(cookie.Value); locale != "" {
+				// The mod cookie may contain a market plus a language.
+				locale, _, _ := strings.Cut(cookie.Value, "_")
+				locale, _, _ = strings.Cut(locale, "-")
+				if locale := country(locale); countriesByCode[locale] {
 					if cc == "" {
 						cc = locale
 					}
@@ -419,7 +433,26 @@ func evaluate(c check, s sample) Result {
 		if s.status == 200 && scalar(document(s.text), "id") != "" {
 			return s.yes("AU")
 		}
+	case "Crave":
+		if strings.Contains(s.text, "Geo Constraint Restrictions") {
+			return s.deny("")
+		}
+		if s.status == 404 && scalar(document(s.text), "Message") == "Object not found or expired" {
+			return s.result("invalid", "", "endpoint")
+		}
+		if s.status == 200 && !s.truncated {
+			var manifest struct {
+				XMLName xml.Name   `xml:"MPD"`
+				Periods []struct{} `xml:"Period"`
+			}
+			if xml.Unmarshal([]byte(s.text), &manifest) == nil && len(manifest.Periods) > 0 {
+				return s.yes("")
+			}
+		}
 	case "meWATCH":
+		if s.status == 400 && scalar(document(s.text), "message") == "Request failed validation." {
+			return s.result("invalid", "", "endpoint")
+		}
 		if strings.Contains(s.text, "location that is not permitted") {
 			return s.deny("")
 		}

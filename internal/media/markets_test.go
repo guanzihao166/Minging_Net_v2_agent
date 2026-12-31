@@ -31,6 +31,24 @@ func TestMarketRules(t *testing.T) {
 		{"Sky_CH", []sample{{status: 200, text: "<html>Welcome</html>", truncated: true}}, "page", "reachable", ""},
 		{"YouTube_CDN", []sample{{status: 200, text: "client => nchkga-as"}}, "info", "location", "HKG"},
 		{"YouTube_CDN", []sample{{status: 200, text: "client => isp-sin12s04"}}, "info", "location", "SIN"},
+		{"Crave", []sample{{status: 404, text: `{"Message":"Object not found or expired"}`}}, "invalid", "endpoint", ""},
+		{"Crave", []sample{{status: 403, text: "Geo Constraint Restrictions"}}, "no", "region", ""},
+		{"Crave", []sample{{status: 200, text: "<MPD><Period/></MPD>"}}, "yes", "signal", ""},
+		{"Crave", []sample{{status: 200, text: "<html>not a manifest</html>"}}, "unknown", "parse", ""},
+		{"ClipTV", []sample{{status: 200, text: "Sorry, this video is not available in your country."}}, "no", "region", ""},
+		{"Lemino", []sample{{status: 400, text: `{"result_code":"WEBW300100"}`}}, "yes", "signal", ""},
+		{"Lemino", []sample{{status: 400, text: `{"result_code":"other"}`}}, "unknown", "http", ""},
+		{"iQYI_Region", []sample{{status: 200, header: map[string][]string{"Set-Cookie": {"mod=tw_zh; Path=/"}}}}, "yes", "signal", "TW"},
+		{"DirecTVGO", []sample{{status: 404, path: "/co/registrarse"}}, "info", "endpoint", "CO"},
+		{"DirecTVGO", []sample{{status: 404, path: "/registrarse"}}, "unknown", "endpoint", ""},
+		{"meWATCH", []sample{{status: 400, text: `{"message":"Request failed validation."}`}}, "invalid", "endpoint", ""},
+		{"meWATCH", []sample{{status: 400, text: `{"message":"a location that is not permitted"}`}}, "no", "region", ""},
+		{"meWATCH", []sample{{status: 400, text: "bad request"}}, "unknown", "http", ""},
+		{"MathsSpot", []sample{{status: 200, text: "<title>Play Online Games for Free | now.gg Mobile Cloud</title>"}}, "page", "moved", ""},
+		{"TVer", []sample{{status: 200, text: `<html>TVer<script id="__NEXT_DATA__">"tver.jp"</script></html>`}}, "page", "public", ""},
+		{"KPlus", nil, "retired", "retired", ""},
+		{"NaverTV", nil, "retired", "retired", ""},
+		{"NowE", nil, "invalid", "invalid", ""},
 		{"mora", []sample{{status: 500}}, "no", "http_rule", ""},
 		{"BeinConnect", []sample{{status: 500}}, "page", "http_rule", ""},
 		{"MYTV", []sample{{status: 200, text: `{"result":500}`}}, "unknown", "service_error", ""},
@@ -67,6 +85,9 @@ func TestPageCoverage(t *testing.T) {
 			continue
 		}
 		s := sample{status: 200, path: "/us/", text: "<html>18歳</html>"}
+		if c.ID == "ClipTV" {
+			s.text = "<html>Clip TV</html>"
+		}
 		if c.ID == "FuboTV" {
 			s.text = `{"config":true}`
 		}
