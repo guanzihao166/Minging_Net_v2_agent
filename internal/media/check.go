@@ -167,7 +167,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if content != "" {
 		req.Header.Set("Content-Type", content)
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.18 (regional availability check)")
+	req.Header.Set("User-Agent", "MingingNet/0.3.19 (regional availability check)")
 	lang := "en-US"
 	if stage == "premium" {
 		lang = "en"

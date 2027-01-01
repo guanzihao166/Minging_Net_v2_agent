@@ -59,7 +59,7 @@ Go 1.27：`CGO_ENABLED=0 go build -tags with_gvisor ./cmd/agent`。测试：`go 
 
 回环实连与持续集成不替代生产公网、容量和各发行版安装验收。主项目 `docs/ACCEPTANCE.md` 记录实际证据及尚待通过的项目。Shadowrocket 与 V2Ray 的协议能力不同，订阅格式按支持范围输出。
 
-## 0.3.18 · 定时流媒体参考结果
+## 0.3.19 · 定时流媒体参考结果
 
 本版只按 TikTok 首页落地地址判断限制、单独提取地区；Eurosport 在 403 下仅报告有效地区。StarHub TV+ 等 5 个清单入口改用 GET 判状态，不读取清单正文。v8 快照与旧版隔离。
 
