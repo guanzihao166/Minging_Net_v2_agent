@@ -88,7 +88,7 @@ func installUpgrade(ctx context.Context, cfg control.Config, version, token stri
 	}
 	cmd := exec.CommandContext(ctx, "/bin/sh", root+"/current/agent-install.sh",
 		"--origin", cfg.Controller, "--host", cfg.ControllerHost, "--config", "/etc/minging-agent/agent.json",
-		"--download-token-file", tokenPath, "--download-source", "controller", "--expected-version", version)
+		"--download-token-file", tokenPath, "--download-source", "controller-first", "--expected-version", version)
 	cmd.Env = append(os.Environ(), "PATH=/usr/sbin:/usr/bin:/sbin:/bin")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()

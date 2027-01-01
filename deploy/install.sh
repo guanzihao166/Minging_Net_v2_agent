@@ -17,7 +17,16 @@ while [ "$#" -gt 0 ]; do
   *) echo "Unknown option: $1" >&2; exit 2;;
  esac
 done
-case "$download_source" in auto|github|controller) ;; *) echo 'Download source must be auto, github or controller.' >&2; exit 2;; esac
+case "$download_source" in auto|github|controller|controller-first) ;; *) echo 'Invalid download source.' >&2; exit 2;; esac
+# The installed script belongs to the OLD release. Only replace its tag,
+# never the repository or origin, and keep the commit for the binary check.
+if [ -n "$expected_version" ]; then
+ case "$expected_version" in *[!0-9a-f.+]*) echo 'Invalid upgrade version.' >&2; exit 2;; esac
+ printf '%s\n' "$expected_version" | LC_ALL=C grep -Eq '^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\+[0-9a-f]{12}$' || { echo 'Invalid upgrade version.' >&2; exit 2; }
+ release_base="${release_base%/*}/v${expected_version%%+*}"
+elif [ "$download_source" = controller-first ]; then
+ echo 'Scheduled upgrades require a target version.' >&2; exit 2
+fi
 stage 1 '检查系统、架构和安装依赖'
 [ "$(id -u)" = 0 ] || { echo 'Run installation as root.' >&2; exit 1; }
 case "$origin" in https://*) ;; *) echo 'HTTPS controller origin required.' >&2; exit 2;; esac
@@ -122,59 +131,58 @@ if [ -n "$host" ]; then
  origin="https://$host"
 fi
 unset token
+# A scheduled run has a 12-minute systemd limit. Bound *both* sources
+# (4 x 20s metadata + 240s + 180s) before activation and rollback.
+fetch_options() {
+ timeout=$3 retries=1 retry_window=$4
+ if [ "$download_source" = controller-first ]; then
+  retries=0
+  case "$1" in
+   SHA256SUMS|SHA256SUMS.sig) timeout=20;;
+   *) timeout=$2;;
+  esac
+ fi
+}
 controller_fetch() {
- curl --disable --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 300 --retry 1 --retry-max-time 330 --speed-limit 1024 --speed-time 25 --config "$work/curl.cfg" --fail --show-error --progress-bar "$origin/agent-releases/$1" -o "$work/$1" --write-out '\n主控下载完成：%{size_download} 字节，平均 %{speed_download} 字节/秒，用时 %{time_total} 秒\n'
+ fetch_options "$1" 240 300 330
+ curl --disable --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time "$timeout" --retry "$retries" --retry-max-time "$retry_window" --speed-limit 1024 --speed-time 25 --config "$work/curl.cfg" --fail --show-error --progress-bar "$origin/agent-releases/$1" -o "$work/$1" --write-out '\n主控下载完成：%{size_download} 字节，平均 %{speed_download} 字节/秒，用时 %{time_total} 秒\n'
 }
 package_matches() { (cd "$work" && sha256sum -c selected.sum >/dev/null 2>&1); }
 github_fetch() {
+ fetch_options "$1" 180 180 210
  # Do not load the controller curl config: neither its installation token nor
  # its Host/resolve settings may follow the public GitHub/CDN request.
- curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' --tlsv1.2 --location --connect-timeout 10 --max-time 180 --retry 1 --retry-max-time 210 --speed-limit 1024 --speed-time 20 --fail --show-error --progress-bar "$release_base/$1" -o "$work/$1" --write-out '\nGitHub 下载结束：%{size_download} 字节，平均 %{speed_download} 字节/秒，用时 %{time_total} 秒\n'
+ curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' --tlsv1.2 --location --connect-timeout 10 --max-time "$timeout" --retry "$retries" --retry-max-time "$retry_window" --speed-limit 1024 --speed-time 20 --fail --show-error --progress-bar "$release_base/$1" -o "$work/$1" --write-out '\nGitHub 下载结束：%{size_download} 字节，平均 %{speed_download} 字节/秒，用时 %{time_total} 秒\n'
 }
 cat > "$work/release.pub" <<'MNET_RELEASE_KEY'
 @@RELEASE_PUBLIC_KEY@@
 MNET_RELEASE_KEY
-stage 2 '获取发行清单并验证发布签名'
 asset="minging-agent-linux-$arch.tar.gz"
-manifest_verified=0
-if [ "$download_source" != controller ]; then
- say '正在从 GitHub Release 获取签名清单。'
- if github_fetch SHA256SUMS && github_fetch SHA256SUMS.sig && openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/SHA256SUMS.sig" "$work/SHA256SUMS"; then
-  manifest_verified=1
-  say 'GitHub 签名清单验证成功。'
- else
-  rm -f "$work/SHA256SUMS" "$work/SHA256SUMS.sig"
-  say 'GitHub 清单不可用或签名无效。'
-  [ "$download_source" != github ] || { echo 'GitHub release manifest verification failed.' >&2; exit 1; }
-  say '自动切换到主控获取签名清单。'
- fi
-fi
-if [ "$manifest_verified" = 0 ]; then
- controller_fetch SHA256SUMS
- controller_fetch SHA256SUMS.sig
- openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/SHA256SUMS.sig" "$work/SHA256SUMS"
-fi
-awk -v name="$asset" '$2==name {print}' "$work/SHA256SUMS" > "$work/selected.sum"
-[ "$(wc -l < "$work/selected.sum")" -eq 1 ] || { echo 'Release checksum missing.' >&2; exit 1; }
-stage 3 "下载预编译 Agent（$arch），下方显示实时进度"
-downloaded=0
-if [ "$download_source" != controller ]; then
- say '正在从 GitHub Release 下载；无需在服务器编译。'
- if github_fetch "$asset" && package_matches; then
-  downloaded=1
-  say 'GitHub 下载成功，文件摘要与签名清单一致。'
- else
-  say 'GitHub 下载失败或文件摘要不匹配。'
-  [ "$download_source" != github ] || { echo 'Retry with --download-source controller.' >&2; exit 1; }
-  say '自动切换到主控下载。线路较慢时请等待，进度会持续显示。'
- fi
-fi
-if [ "$downloaded" = 0 ]; then
- if ! controller_fetch "$asset"; then
-  say '主控下载失败：请检查网络；HTTP 401 表示下载凭据已过期，请从后台重新获取安装命令。'
-  exit 1
- fi
-fi
+fetch_release() {
+ # Never mix manifests, signatures or partial downloads across origins.
+ rm -f -- "$work/SHA256SUMS" "$work/SHA256SUMS.sig" "$work/selected.sum" "$work/$asset" || return 1
+ stage 2 "从 $2 获取发行清单并验证发布签名"
+ "$1" SHA256SUMS && "$1" SHA256SUMS.sig &&
+  openssl dgst -sha256 -verify "$work/release.pub" -signature "$work/SHA256SUMS.sig" "$work/SHA256SUMS" || return 1
+ awk -v name="$asset" '$2==name {print}' "$work/SHA256SUMS" > "$work/selected.sum" || return 1
+ [ "$(wc -l < "$work/selected.sum")" -eq 1 ] || return 1
+ stage 3 "从 $2 下载预编译 Agent（$arch）"
+ "$1" "$asset" && package_matches
+}
+case "$download_source" in
+ controller-first)
+  if ! fetch_release controller_fetch 主控; then
+   say '主控下载或校验失败，自动切换到 GitHub 下载目标版本。'
+   fetch_release github_fetch GitHub || { echo '主控和 GitHub 均未取得有效发行包，保留当前版本。' >&2; exit 1; }
+  fi;;
+ auto)
+  if ! fetch_release github_fetch GitHub; then
+   say 'GitHub 下载或校验失败，自动切换到主控下载。'
+   fetch_release controller_fetch 主控 || exit 1
+  fi;;
+ github) fetch_release github_fetch GitHub || exit 1;;
+ controller) fetch_release controller_fetch 主控 || exit 1;;
+esac
 stage 4 '校验安装包、解压并检查配置'
 (cd "$work" && sha256sum -c selected.sum)
 digest=$(sha256sum "$work/$asset" | cut -d ' ' -f 1)

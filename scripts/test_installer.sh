@@ -32,7 +32,21 @@ printf 'deny-manifests' >/installer-fixture/controller-mode
 # redirect to a CDN fixture; no real GitHub request is made in these tests.
 real_curl=$(command -v curl)
 mkdir /installer-fixture/bin
-printf '#!/bin/sh\nexec "%s" --disable --resolve packages.invalid:24560:127.0.0.1 "$@"\n' "$real_curl" >/installer-fixture/bin/curl
+export real_curl
+cat >/installer-fixture/bin/curl <<'EOF'
+#!/bin/sh
+# Simulate curl's timeout exit code after writing a partial response.
+case "$*" in
+ *'/agent-releases/minging-agent-linux-amd64.tar.gz'*)
+  if [ "$(cat /installer-fixture/controller-mode)" = timeout ]; then
+   case "$*" in *'--max-time 240 '*) touch /installer-fixture/timeout-seen;; esac
+   while [ "$1" != -o ]; do shift; done
+   printf partial >"$2"
+   exit 28
+  fi;;
+esac
+exec "$real_curl" --disable --resolve packages.invalid:24560:127.0.0.1 "$@"
+EOF
 chmod 755 /installer-fixture/bin/curl
 PATH=/installer-fixture/bin:$PATH
 export PATH
@@ -82,6 +96,36 @@ healthy
 printf ok >/installer-fixture/public-mode
 sh /installer-fixture/install.sh --origin https://127.0.0.1:24560 --host controller.invalid:24560 --config /installer-fixture/agent.json --download-token-file /installer-fixture/download.token --download-source controller
 healthy
+# Simulate the old installer's pinned v0.3.4 URL while targeting a new release.
+scheduled() {
+ sh /installer-fixture/install.sh --origin https://127.0.0.1:24560 --host controller.invalid:24560 \
+  --config /etc/minging-agent/agent.json --download-token-file /installer-fixture/download.token \
+  --download-source controller-first --expected-version "$1"
+}
+target=0.4.1+0123456789ab
+rm -f /installer-fixture/last-public-tag /installer-fixture/controller-downloaded
+scheduled "$target"
+[ -f /installer-fixture/controller-downloaded ]
+[ ! -f /installer-fixture/last-public-tag ]
+for mode in timeout deny-manifests bad-signature corrupt; do
+ rm -f /installer-fixture/public-downloaded /installer-fixture/controller-manifest-requested
+ printf '%s' "$mode" >/installer-fixture/controller-mode
+ scheduled "$target"
+ [ -f /installer-fixture/controller-manifest-requested ]
+ [ -f /installer-fixture/public-downloaded ]
+ [ "$(cat /installer-fixture/last-public-tag)" = v0.4.1 ]
+ healthy
+done
+[ -f /installer-fixture/timeout-seen ]
+if scheduled 0.4.1+ffffffffffff; then echo 'Wrong commit installed' >&2; exit 1; fi
+if scheduled '../bad'; then echo 'Malformed tag accepted' >&2; exit 1; fi
+printf unavailable >/installer-fixture/public-mode
+if scheduled "$target"; then echo 'Both origins failed but upgrade succeeded' >&2; exit 1; fi
+[ "$(readlink /opt/minging-agent/current)" = "$original" ]
+[ "$(sha256sum /etc/minging-agent/agent.json | cut -d ' ' -f1)" = "$config_hash" ]
+healthy
+printf ok >/installer-fixture/controller-mode
+printf ok >/installer-fixture/public-mode
 cp /installer-fixture/SHA256SUMS.sig /installer-fixture/valid.sig
 printf 'tampered-signature' >/installer-fixture/SHA256SUMS.sig
 if install_agent /installer-fixture/agent.json; then echo 'Invalid release signature accepted' >&2; exit 1; fi

@@ -28,7 +28,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):self.handle_request()
  def do_POST(self):self.handle_request()
  def handle_request(self):
-  if self.path.startswith('/public-release/v0.3.4/'):
+  if self.path.startswith(('/public-release/v0.3.4/','/public-release/v0.4.1/')):
+   (ROOT/'last-public-tag').write_text(self.path.split('/')[2])
    # A separate public origin must never receive the controller credential
    # or the controller Host override, even when following a CDN redirect.
    if self.headers.get('X-Mnet-Install') or self.headers.get('Host')!='packages.invalid:24560':
@@ -41,7 +42,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     self.respond(200,(ROOT/name).read_bytes());return
    if mode=='corrupt':self.respond(200,b'corrupt public package');return
    if name=='minging-agent-linux-amd64.tar.gz':
-    self.send_response(302);self.send_header('Location','https://packages.invalid:24560/public-release/v0.3.4/cdn-package');self.send_header('Content-Length','0');self.end_headers();return
+    self.send_response(302);self.send_header('Location','https://packages.invalid:24560'+self.path.rsplit('/',1)[0]+'/cdn-package');self.send_header('Content-Length','0');self.end_headers();return
    (ROOT/'public-downloaded').touch()
    self.respond(200,(ROOT/'minging-agent-linux-amd64.tar.gz').read_bytes());return
   if self.headers.get('Host')!='controller.invalid:24560':self.respond(421,b'wrong Host');return
@@ -51,7 +52,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
    if name in ['SHA256SUMS','SHA256SUMS.sig']:
     (ROOT/'controller-manifest-requested').touch()
     if (ROOT/'controller-mode').read_text().strip()=='deny-manifests':self.respond(403,b'manifest denied');return
-   if name=='minging-agent-linux-amd64.tar.gz':(ROOT/'controller-downloaded').touch()
+   mode=(ROOT/'controller-mode').read_text().strip()
+   if mode=='bad-signature' and name=='SHA256SUMS.sig':self.respond(200,b'bad signature');return
+   if name=='minging-agent-linux-amd64.tar.gz':
+    (ROOT/'controller-downloaded').touch()
+    if mode=='corrupt':self.respond(200,b'bad package');return
    self.respond(200,(ROOT/name).read_bytes());return
   raw=self.rfile.read(int(self.headers.get('Content-Length','0')))
   message='mnet-agent-v1\n'+self.command+'\n'+self.path+'\n'+self.headers.get('X-Mnet-Time','')+'\n'+self.headers.get('X-Mnet-Nonce','')+'\n'+hashlib.sha256(raw).hexdigest()
