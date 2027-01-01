@@ -109,6 +109,7 @@ func publicPage(c check, s sample) Result {
 	depth := 0
 	inTitle := false
 	nextData := false
+	var verificationScript, visibleText bool
 	for {
 		kind := z.Next()
 		if kind == html.ErrorToken {
@@ -129,11 +130,17 @@ func publicPage(c check, s sample) Result {
 			case "script", "style", "template", "noscript", "textarea", "code", "pre":
 				skip = tag
 				depth = 1
-				if tag == "script" && c.ID == "TVer" {
+				if tag == "script" && (c.ID == "TVer" || c.ID == "TrueID") {
 					for attr {
 						k, v, more := z.TagAttr()
-						if string(k) == "id" && string(v) == "__NEXT_DATA__" {
+						if c.ID == "TVer" && string(k) == "id" && string(v) == "__NEXT_DATA__" {
 							nextData = true
+						}
+						if c.ID == "TrueID" && string(k) == "src" {
+							path, _, _ := strings.Cut(string(v), "?")
+							if path == "/_Incapsula_Resource" {
+								verificationScript = true
+							}
 						}
 						attr = more
 					}
@@ -156,12 +163,14 @@ func publicPage(c check, s sample) Result {
 			}
 			raw := z.Text()
 			if len(raw) > 2048 {
+				visibleText = true
 				continue
 			}
 			line := strings.Join(strings.Fields(string(raw)), " ")
 			if line == "" {
 				continue
 			}
+			visibleText = true
 			if inTitle && title == "" {
 				title = strings.ToLower(line)
 			}
@@ -171,6 +180,11 @@ func publicPage(c check, s sample) Result {
 				}
 			}
 		}
+	}
+	// An otherwise empty TrueID interstitial is not a playable page.
+	// Never fetch or execute the script. Ignore it on normal pages.
+	if s.status == 200 && verificationScript && !visibleText && !s.truncated {
+		return s.result("unknown", "", "challenge")
 	}
 	if s.status != 200 {
 		return s.missing()

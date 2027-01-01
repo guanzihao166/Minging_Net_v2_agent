@@ -203,7 +203,7 @@ func reusable(report Report, now time.Time) bool {
 }
 
 func run(ctx context.Context, up uploader, stateDir string, serverID int64, ready func() bool, observe func(context.Context) Report) {
-	file := filepath.Join(stateDir, fmt.Sprintf("media-v9-%d.json", serverID))
+	file := filepath.Join(stateDir, fmt.Sprintf("media-v10-%d.json", serverID))
 	var report Report
 	if data, err := os.ReadFile(file); err == nil {
 		if json.Unmarshal(data, &report) != nil || !reusable(report, time.Now()) {

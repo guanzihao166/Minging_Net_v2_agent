@@ -6,6 +6,31 @@ import "strings"
 // server error pages, generic 401/403 responses or empty objects to a pass.
 func businessDecision(c check, s sample, doc any, value, cc string) Result {
 	switch c.ID {
+	case "videoland":
+		// This fixed anonymous query repeatedly returned an empty 404 on
+		// both transports. Archive the endpoint for this round, not the
+		// platform. A GraphQL error or null is not a geographic decision.
+		if s.status == 404 && !s.truncated && strings.TrimSpace(s.text) == "" {
+			return s.result("invalid", "", "endpoint")
+		}
+		if s.status != 200 || s.truncated {
+			return s.missing()
+		}
+		obj, _ := doc.(map[string]any)
+		if field := obj["errors"]; field != nil {
+			if errs, ok := field.([]any); !ok || len(errs) != 0 {
+				return s.result("unknown", "", "service_error")
+			}
+		}
+		data, _ := obj["data"].(map[string]any)
+		blocked, ok := data["isOnboardingGeoBlocked"].(bool)
+		if !ok {
+			return s.missing()
+		}
+		if blocked {
+			return s.deny("")
+		}
+		return s.yes("")
 	case "Channel5":
 		// The reference treats code 4003 as a positive, including an HTTP 403.
 		if s.status == 200 || s.status == 403 {

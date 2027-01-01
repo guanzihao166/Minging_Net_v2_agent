@@ -136,7 +136,7 @@ func compareRegion(c check, s sample) Result {
 // Only a recognisable title can establish page reachability, never playback.
 var titles = map[string]string{
 	"NetflixCDN": "fast.com", "Fox": "fox", "EPIX": "mgm+", "encoreTVB": "encoretvb", "SkyGo": "sky", "Joyn": "joyn", "SKY_DE": "sky", "NLZIET": "nlziet", "BahamutAnime": "動畫瘋", "ofiii": "ofiii", "TVer": "tver", "VideoMarket": "ビデオマーケット", "RakutenMagazine": "楽天マガジン", "Stan": "stan", "7plus": "7plus", "NeonTV": "neon", "MaoriTV": "māori", "Wavve": "wavve", "Tving": "tving", "GalaxyPlay": "galaxy play", "EurosportRO": "eurosport", "DMM": "dmm", "MegogoTV": "megogo", "SpotvNow": "spotv", "VTVcab": "vtvcab",
-	"DiscoveryPlus": "discovery", "DiscoveryPlusUK": "discovery", "ESPNPlus": "espn", "4GTV": "4gtv", "TV360": "tv360", "TrueID": "trueid", "SetantaSports": "setanta", "MathsSpot": "mathsspot", "videoland": "videoland", "NPO_Start_Plus": "npo", "HuluUS": "hulu", "Starz": "starz",
+	"DiscoveryPlus": "discovery", "DiscoveryPlusUK": "discovery", "ESPNPlus": "espn", "4GTV": "4gtv", "TV360": "tv360", "TrueID": "trueid", "SetantaSports": "setanta", "MathsSpot": "mathsspot", "NPO_Start_Plus": "npo", "HuluUS": "hulu", "Starz": "starz",
 }
 
 func evaluate(c check, s sample) Result {

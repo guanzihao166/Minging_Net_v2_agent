@@ -107,7 +107,7 @@ func (f *capture) Do(_ context.Context, m, path string, value, out any) error {
 func TestIgnorePreviousDetectorSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	old := snapshot(time.Now().UTC().Add(-time.Minute), 4)
-	if err := save(dir+"/media-v7-7.json", old); err != nil {
+	if err := save(dir+"/media-v9-7.json", old); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -119,13 +119,13 @@ func TestIgnorePreviousDetectorSnapshot(t *testing.T) {
 		return snapshot(time.Now().UTC(), 4, 6)
 	})
 	if observed != 1 || !f.got.CheckedAt.After(old.CheckedAt) || len(f.got.Results) != 2*len(checks) {
-		t.Fatal("v7 snapshot replayed after detector upgrade")
+		t.Fatal("v9 snapshot replayed after detector upgrade")
 	}
 }
 func TestCacheReplay(t *testing.T) {
 	dir := t.TempDir()
 	old := snapshot(time.Now().UTC(), 4)
-	if err := save(dir+"/media-v9-7.json", old); err != nil {
+	if err := save(dir+"/media-v10-7.json", old); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

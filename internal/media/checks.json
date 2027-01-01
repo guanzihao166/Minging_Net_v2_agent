@@ -70,7 +70,7 @@
   {"id": "SKY_DE", "url": "https://www.sky.de/", "kind": "public", "deny": "client_geo"},
   {"id": "ZDF", "url": "https://ssl.zdf.de/geo/de/geo.txt/", "kind": "http", "allow": "404", "deny": "403"},
   {"id": "NLZIET", "url": "https://app.nlziet.nl/", "kind": "public", "deny": "CountryNotAllowed"},
-  {"id": "videoland", "url": "https://www.videoland.com/", "kind": "public_json", "field": "data.isOnboardingGeoBlocked", "allow": "false", "deny": "true"},
+  {"id": "videoland", "url": "https://api.videoland.com/subscribe/videoland-account/graphql", "kind": "json", "field": "data.isOnboardingGeoBlocked", "allow": "false", "deny": "true"},
   {"id": "NPO_Start_Plus", "url": "https://npo.nl/start", "kind": "public_json", "field": "status", "allow": "200", "deny": "451"},
   {"id": "MoviStarPlus", "url": "https://contratar.movistarplus.es/", "kind": "http", "allow": "200", "deny": "403"},
   {"id": "RaiPlay", "url": "https://mediapolisvod.rai.it/relinker/relinkerServlet.htm?cont=VxXwi7UcqjApssSlashbjsAghviAeeqqEEqualeeqqEEqual&output=64", "kind": "platform"},

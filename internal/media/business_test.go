@@ -15,6 +15,19 @@ func TestPlatformErrorBoundaries(t *testing.T) {
 		status             int
 		body, want, reason string
 	}{
+		{"TrueID", 200, `<html><head><META name="robots"><script src="/_Incapsula_Resource?x=1"></script></head><body> </body></html>`, "unknown", "challenge"},
+		{"TrueID", 200, `<title>TrueID</title><script src="/_Incapsula_Resource?x=1"></script>`, "page", "public"},
+		{"TrueID", 200, `<template><script src="/_Incapsula_Resource"></script></template>`, "unknown", "public"},
+		{"TrueID", 200, `<script src="/_Incapsula_Resource.js"></script>`, "unknown", "public"},
+		{"videoland", 200, `{"data":{"isOnboardingGeoBlocked":false}}`, "yes", "signal"},
+		{"videoland", 200, `{"data":{"isOnboardingGeoBlocked":true}}`, "no", "region"},
+		{"videoland", 200, `{"data":{"isOnboardingGeoBlocked":null}}`, "unknown", "parse"},
+		{"videoland", 200, `{"data":{"isOnboardingGeoBlocked":"false"}}`, "unknown", "parse"},
+		{"videoland", 200, `{"data":{"isOnboardingGeoBlocked":false},"errors":[{}]}`, "unknown", "service_error"},
+		{"videoland", 403, `{"data":{"isOnboardingGeoBlocked":false}}`, "unknown", "blocked"},
+		{"videoland", 404, "", "invalid", "endpoint"},
+		{"videoland", 404, "temporarily unavailable", "unknown", "endpoint"},
+		{"videoland", 429, "", "unknown", "rate_limit"},
 		{"Channel5", 403, `{"code":"4003"}`, "yes", "http_rule"},
 		{"Channel5", 403, `{"note":"4003"}`, "unknown", "blocked"},
 		{"Channel5", 503, `{"code":"4003"}`, "unknown", "http"},
@@ -36,6 +49,13 @@ func TestPlatformErrorBoundaries(t *testing.T) {
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			r := runDetector(byID[tc.id], func(method, target, stage string) sample {
+				if tc.id == "videoland" {
+					body, ct := postBody(target)
+					if method != "POST" || stage != "api" || target != videolandURL || ct != "application/json" ||
+						scalar(document(body), "query") != "query IsOnboardingGeoBlocked { isOnboardingGeoBlocked }" {
+						t.Fatal("expected anonymous geolocation query")
+					}
+				}
 				if tc.id == "LiTV" || tc.id == "DMMTV" {
 					body, ct := postBody(target)
 					if method != "POST" || ct == "" || body == "" || strings.Contains(body, "puid") || strings.Contains(body, "token") {

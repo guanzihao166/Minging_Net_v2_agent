@@ -35,6 +35,11 @@ func TestPrioritySignals(t *testing.T) {
 		{"ignore non redirects", "ChatGPT", []sample{{status: 200, location: "/resource"}, {status: 200, text: "{}"}}, "no", "", "no_redirect"},
 		{"ignore other RPC", "Gemini_location", []sample{{status: 200, text: `[["wrb.fr","OTHER","[[\"Japan\",\"SOURCE_IP\"]]"],["wrb.fr","K4WWud","[[\"Hong Kong\",\"SOURCE_IP\"]]"]]`}}, "info", "HK", "location"},
 		{"two confirmed negatives", "Netflix", []sample{{status: 200, text: "netflix.reactContext={}"}, {status: 200, text: "netflix.reactContext={}", truncated: true}}, "unknown", "", "truncated"},
+		{"second title available", "Netflix", []sample{{status: 404}, {status: 200, text: "og:video"}}, "yes", "", "signal"},
+		{"first title available", "Netflix", []sample{{status: 200, text: "og:video"}, {status: 404}}, "yes", "", "signal"},
+		{"404 cannot prove originals", "Netflix", []sample{{status: 404, text: "og:video"}, {status: 200, text: "netflix.reactContext={}"}}, "unknown", "", "endpoint"},
+		{"network failure still wins", "Netflix", []sample{{status: 404}, {reason: "timeout"}}, "network", "", "timeout"},
+		{"challenge still wins", "Netflix", []sample{{status: 200, text: "og:video"}, {status: 404, text: "<title>Just a moment</title>"}}, "unknown", "", "challenge"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			r := runDetector(catalog[tc.id], func(_, _, stage string) sample {

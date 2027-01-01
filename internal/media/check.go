@@ -119,15 +119,18 @@ func networkReason(err error) string {
 }
 
 const (
-	googleRPC = "/_/BardChatUi/data/batchexecute"
-	geminiURL = "https://gemini.google.com" + googleRPC
-	bardURL   = "https://bard.google.com" + googleRPC
-	daznURL   = "https://startup.core.indazn.com/misl/v5/Startup"
-	tiktokURL = "https://www.tiktok.com/passport/web/store_region/"
+	googleRPC    = "/_/BardChatUi/data/batchexecute"
+	geminiURL    = "https://gemini.google.com" + googleRPC
+	bardURL      = "https://bard.google.com" + googleRPC
+	daznURL      = "https://startup.core.indazn.com/misl/v5/Startup"
+	tiktokURL    = "https://www.tiktok.com/passport/web/store_region/"
+	videolandURL = "https://api.videoland.com/subscribe/videoland-account/graphql"
 )
 
 func postBody(target string) (string, string) {
 	switch target {
+	case videolandURL:
+		return `{"operationName":"IsOnboardingGeoBlocked","query":"query IsOnboardingGeoBlocked { isOnboardingGeoBlocked }","variables":{}}`, "application/json"
 	case geminiURL, bardURL:
 		return `f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]`, "application/x-www-form-urlencoded"
 	case daznURL:
@@ -167,7 +170,7 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 	if content != "" {
 		req.Header.Set("Content-Type", content)
 	}
-	req.Header.Set("User-Agent", "MingingNet/0.3.20 (regional availability check)")
+	req.Header.Set("User-Agent", "MingingNet/0.3.21 (regional availability check)")
 	lang := "en-US"
 	if stage == "premium" {
 		lang = "en"
@@ -305,7 +308,7 @@ func runDetector(c check, get request) Result {
 		stage = "api"
 	}
 	switch c.ID {
-	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV", "ViuTV", "wowow", "DMMTV", "LiTV":
+	case "Gemini_location", "Google", "Dazn", "Lemino", "MYTV", "ViuTV", "wowow", "DMMTV", "LiTV", "videoland":
 		method, stage = "POST", "api"
 	case "Wikipedia_Editable", "BilibiliAnimeNew", "TVBAnywhere", "ABCiView", "BBCiPLAYER", "meWATCH", "Crave":
 		stage = "api"

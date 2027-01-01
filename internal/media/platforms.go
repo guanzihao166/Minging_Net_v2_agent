@@ -10,9 +10,16 @@ import (
 func netflix(a, b sample) Result {
 	var cc string
 	var hit *sample
+	var missingTitle *sample
 	for _, s := range []*sample{&a, &b} {
 		if r := s.failure(); r.Status != "" {
 			return r
+		}
+		// A missing title must not mask a valid og:video on the other
+		// title. Nor can it establish the two-negative originals case.
+		if s.status == 404 {
+			missingTitle = s
+			continue
 		}
 		if s.status != 200 {
 			return s.missing()
@@ -46,6 +53,9 @@ func netflix(a, b sample) Result {
 	}
 	if hit != nil {
 		return hit.yes(cc)
+	}
+	if missingTitle != nil {
+		return missingTitle.missing()
 	}
 	for _, s := range []sample{a, b} {
 		if s.truncated || !strings.Contains(s.text, "netflix.reactContext") {
