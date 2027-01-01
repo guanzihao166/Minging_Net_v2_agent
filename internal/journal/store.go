@@ -15,12 +15,17 @@ import (
 	"time"
 )
 
+// Keep catch-up writes short enough for the controller's shared report slot.
+const reportBatchSize = 128
+
 type Entry struct {
-	Request   wire.GrantRequest `json:"request"`
-	Grant     wire.Grant        `json:"grant"`
-	State     string            `json:"state"`
-	Report    wire.GrantReport  `json:"report"`
-	UpdatedAt time.Time         `json:"updated_at"`
+	Generation        uint64            `json:"generation,omitempty"`
+	Request           wire.GrantRequest `json:"request"`
+	Grant             wire.Grant        `json:"grant"`
+	State             string            `json:"state"`
+	Report            wire.GrantReport  `json:"report"`
+	UpdatedAt         time.Time         `json:"updated_at"`
+	OfflineMultiplier int64             `json:"offline_multiplier,omitempty"`
 }
 type Store struct {
 	db     *bolt.DB
@@ -38,7 +43,7 @@ func Open(dir, token string) (*Store, error) {
 	key := sha256.Sum256([]byte("minging-agent-state-v1:" + token))
 	s := &Store{db: db, secret: key[:]}
 	e = db.Update(func(tx *bolt.Tx) error {
-		for _, name := range []string{"grants", "state", "nonces"} {
+		for _, name := range []string{"grants", "state", "nonces", "offline_budget", "offline_raw", "pending_ops", "ops_history", "ops_credited", "denials"} {
 			if _, err := tx.CreateBucketIfNotExists([]byte(name)); err != nil {
 				return err
 			}
@@ -79,23 +84,26 @@ func (s *Store) UseNonce(nonce string) (bool, error) {
 }
 func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) Put(e Entry) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("grants"))
-		if b.Get([]byte(e.Request.ID)) == nil && journalCount(tx) >= 100000 {
+	return s.db.Update(func(tx *bolt.Tx) error { return putGrant(tx, e) })
+}
+
+func putGrant(tx *bolt.Tx, e Entry) error {
+	b := tx.Bucket([]byte("grants"))
+	key := []byte(e.Request.ID)
+	if b.Get(key) == nil {
+		if journalCount(tx) >= 100000 {
 			return errors.New("usage journal capacity reached")
 		}
-		e.UpdatedAt = time.Now().UTC()
-		raw, err := json.Marshal(e)
-		if err != nil {
+		if err := setJournalCount(tx, journalCount(tx)+1); err != nil {
 			return err
 		}
-		if b.Get([]byte(e.Request.ID)) == nil {
-			if err = setJournalCount(tx, journalCount(tx)+1); err != nil {
-				return err
-			}
-		}
-		return b.Put([]byte(e.Request.ID), raw)
-	})
+	}
+	e.UpdatedAt = time.Now().UTC()
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	return b.Put(key, raw)
 }
 func (s *Store) Settle(id string, up, down int64) error {
 	return s.Accumulate(id, up, down, true)
@@ -117,17 +125,40 @@ func (s *Store) Accumulate(id string, up, down int64, closed bool) error {
 		if up < 0 || down < 0 || e.Report.Upload+e.Report.Download+up+down > e.Grant.Bytes {
 			return errors.New("invalid usage settlement")
 		}
-		if closed {
-			e.State = "settled"
-		}
 		e.Report.ID = id
 		e.Report.Upload += up
 		e.Report.Download += down
+		if closed {
+			if e.Report.Offline != nil {
+				used := e.Report.Upload + e.Report.Download
+				if used == 0 {
+					return dropGrant(tx, id)
+				}
+				if err := changeOfflineBudget(tx, e, used-e.Grant.Bytes, billedOfflineBytes(used, e.OfflineMultiplier)-billedOfflineBytes(e.Grant.Bytes, e.OfflineMultiplier)); err != nil {
+					return err
+				}
+			}
+			if e.Report.Offline != nil {
+				if err := queueUsage(tx, e); err != nil {
+					return err
+				}
+				if err := b.Delete([]byte(id)); err != nil {
+					return err
+				}
+				if err := setJournalCount(tx, journalCount(tx)-1); err != nil {
+					return err
+				}
+			} else {
+				e.State = "settled"
+			}
+		}
 		e.Report.Closed = closed
 		e.UpdatedAt = time.Now().UTC()
 		raw, _ := json.Marshal(e)
-		if err := b.Put([]byte(id), raw); err != nil {
-			return err
+		if !closed || e.Report.Offline == nil {
+			if err := b.Put([]byte(id), raw); err != nil {
+				return err
+			}
 		}
 		state := tx.Bucket([]byte("state"))
 		for key, delta := range map[string]int64{"total_upload": up, "total_download": down} {
@@ -173,8 +204,22 @@ func setJournalCount(tx *bolt.Tx, n uint64) error {
 }
 func dropGrant(tx *bolt.Tx, id string) error {
 	b := tx.Bucket([]byte("grants"))
-	if b.Get([]byte(id)) == nil {
+	raw := b.Get([]byte(id))
+	if raw == nil {
 		return nil
+	}
+	var e Entry
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return err
+	}
+	if e.Report.Offline != nil {
+		held := e.Grant.Bytes
+		if e.State == "settled" {
+			held = e.Report.Upload + e.Report.Download
+		}
+		if err := changeOfflineBudget(tx, e, -held, -billedOfflineBytes(held, e.OfflineMultiplier)); err != nil {
+			return err
+		}
 	}
 	if err := b.Delete([]byte(id)); err != nil {
 		return err
@@ -226,6 +271,10 @@ func (s *Store) Totals() (int64, int64) {
 	return up, down
 }
 func (s *Store) SaveSnapshot(v wire.Snapshot) error {
+	return s.saveSnapshot(v, false)
+}
+func (s *Store) PersistManual(v wire.Snapshot) error { return s.saveSnapshot(v, true) }
+func (s *Store) saveSnapshot(v wire.Snapshot, manual bool) error {
 	raw, e := json.Marshal(v)
 	if e != nil {
 		return e
@@ -243,7 +292,25 @@ func (s *Store) SaveSnapshot(v wire.Snapshot) error {
 		return e
 	}
 	sealed := g.Seal(nonce, nonce, raw, []byte("snapshot"))
-	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("state")).Put([]byte("snapshot"), sealed) })
+	return s.db.Update(func(tx *bolt.Tx) error {
+		if !manual {
+			if err := releaseCredits(tx, v.IssuedAt); err != nil {
+				return err
+			}
+			if err := tx.DeleteBucket([]byte("denials")); err != nil {
+				return err
+			}
+			if _, err := tx.CreateBucket([]byte("denials")); err != nil {
+				return err
+			}
+		}
+		if manual {
+			if err := addEvent(tx, "renew", "管理员手动续约离线窗口及额度"); err != nil {
+				return err
+			}
+		}
+		return tx.Bucket([]byte("state")).Put([]byte("snapshot"), sealed)
+	})
 }
 func (s *Store) LoadSnapshot() (wire.Snapshot, error) {
 	var snapshot wire.Snapshot
@@ -282,10 +349,8 @@ func (s *Store) QueueReport(report wire.Report) ([]byte, error) {
 			return nil
 		}
 		report.Grants = []wire.GrantReport{}
-		e := tx.Bucket([]byte("grants")).ForEach(func(k, v []byte) error {
-			if len(report.Grants) >= 1000 {
-				return nil
-			}
+		cursor := tx.Bucket([]byte("grants")).Cursor()
+		for k, v := cursor.First(); k != nil && len(report.Grants) < reportBatchSize; k, v = cursor.Next() {
 			var entry Entry
 			if err := json.Unmarshal(v, &entry); err != nil {
 				return err
@@ -293,11 +358,8 @@ func (s *Store) QueueReport(report wire.Report) ([]byte, error) {
 			if entry.State == "settled" {
 				report.Grants = append(report.Grants, entry.Report)
 			}
-			return nil
-		})
-		if e != nil {
-			return e
 		}
+		var e error
 		out, e = json.Marshal(report)
 		if e != nil {
 			return e
@@ -320,7 +382,7 @@ func (s *Store) AckReport(raw []byte) error {
 		if old.ID != report.ID {
 			return errors.New("outbox acknowledgement mismatch")
 		}
-		for _, g := range report.Grants {
+		for _, g := range old.Grants {
 			if e := dropGrant(tx, g.ID); e != nil {
 				return e
 			}

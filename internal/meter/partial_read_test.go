@@ -14,8 +14,8 @@ import (
 
 type partialController struct{}
 
-func (*partialController) Lease(context.Context, wire.Lease) (wire.LeaseResult, error) {
-	return wire.LeaseResult{ExpiresAt: time.Now().Add(time.Minute)}, nil
+func (*partialController) Lease(_ context.Context, x wire.Lease) (wire.LeaseResult, error) {
+	return wire.LeaseResult{ID: x.ID, ExpiresAt: time.Now().Add(time.Minute)}, nil
 }
 func (*partialController) Grant(_ context.Context, r wire.GrantRequest) (wire.Grant, error) {
 	return wire.Grant{ID: r.ID, Bytes: min(r.Bytes, 3), ExpiresAt: time.Now().Add(2 * time.Second)}, nil

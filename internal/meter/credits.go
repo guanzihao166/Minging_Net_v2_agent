@@ -119,7 +119,7 @@ func (f *flow) permit(n int) (wire.Grant, error) {
 		return wire.Grant{}, errors.New("invalid byte count")
 	}
 	for {
-		if f.ctx.Err() != nil || !f.tracker.active(f.lease.InboundID, f.lease.UserID, f.lease.Epoch) || time.Now().UnixNano() >= f.until.Load() {
+		if !f.active() {
 			return wire.Grant{}, errors.New("lease inactive")
 		}
 		f.creditMu.Lock()
@@ -191,6 +191,8 @@ func (f *flow) settle(g wire.Grant, up, down int64) error {
 	c.pending--
 	// Unsent ticket bytes are released at close, not reused after an ambiguous
 	// or partial write. The reservation covers every byte that could be sent.
+	f.uploaded.Add(up)
+	f.downloaded.Add(down)
 	err := f.tracker.store.Accumulate(c.grant.ID, up, down, false)
 	if err == nil {
 		err = f.collectCreditsLocked()

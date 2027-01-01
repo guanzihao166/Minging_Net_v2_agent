@@ -12,6 +12,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	sj "github.com/sagernet/sing/common/json"
 	"sync"
+	"time"
 )
 
 // coreRuntime is a started-or-stoppable protocol core serving one inbound.
@@ -118,7 +119,7 @@ func (e *Engine) Apply(s wire.Snapshot) error {
 			break
 		}
 	}
-	if failure == nil && e.save != nil {
+	if failure == nil && e.save != nil && !s.Restoring {
 		failure = e.save(s)
 	}
 	if failure != nil {
@@ -158,3 +159,20 @@ func (e *Engine) Close() {
 	e.instances = map[int64]instance{}
 }
 func (e *Engine) Snapshot() wire.Snapshot { e.mu.Lock(); defer e.mu.Unlock(); return e.snapshot }
+
+func (e *Engine) RenewOffline(save func(wire.Snapshot) error, offline func() bool) (time.Time, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.snapshot
+	if !offline() || s.OfflineHours < 1 || s.OfflineHours > 720 || len(s.Offline) == 0 {
+		return time.Time{}, fmt.Errorf("缓存授权不可用")
+	}
+	s.Generation++
+	s.RenewedUntil = time.Now().UTC().Add(time.Duration(s.OfflineHours) * time.Hour)
+	if err := save(s); err != nil {
+		return time.Time{}, err
+	}
+	e.snapshot = s
+	e.update(s)
+	return s.RenewedUntil, nil
+}

@@ -18,6 +18,7 @@ func main() {
 	show := flag.Bool("version", false, "print version")
 	check := flag.Bool("check-config", false, "validate configuration without starting services")
 	status := flag.Bool("status", false, "verify a recent healthy controller acknowledgement")
+	renew := flag.Bool("renew-offline", false, "renew cached offline window locally")
 	upgrade := flag.Bool("upgrade-check", false, "process a queued signed release as root")
 	flag.Parse()
 	if *show {
@@ -28,6 +29,13 @@ func main() {
 	if e != nil {
 		slog.Error("configuration rejected", "error", e)
 		os.Exit(1)
+	}
+	if *renew {
+		if err := daemon.RenewOffline(c.StateDirectory); err != nil {
+			slog.Error("离线续约失败", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if *check {
 		fmt.Println("configuration valid")

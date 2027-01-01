@@ -81,7 +81,7 @@ func TestCrashRecoveryDoesNotInventUsage(t *testing.T) {
 	for _, entry := range entries {
 		states[entry.State] = true
 	}
-	if !states["settled"] || !states["uncertain"] {
+	if !states["abandoned"] || !states["uncertain"] {
 		t.Fatal("recovery states", states)
 	}
 	up, down := store.Totals()
@@ -112,7 +112,7 @@ func TestLiveRecoveryLeavesActiveGrantsAlone(t *testing.T) {
 		}
 	}
 	// Recent abandoned work is held for the preceding HTTP request to finish.
-	if e = d.recoverPending(context.Background(), false); e != nil {
+	if e = d.recoverPending(context.Background()); e != nil {
 		t.Fatal(e)
 	}
 	if len(queried) != 0 {

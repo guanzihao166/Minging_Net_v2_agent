@@ -13,8 +13,8 @@ import (
 
 type shutdownController struct{ granted chan struct{} }
 
-func (c *shutdownController) Lease(context.Context, wire.Lease) (wire.LeaseResult, error) {
-	return wire.LeaseResult{ExpiresAt: time.Now().Add(time.Minute)}, nil
+func (c *shutdownController) Lease(_ context.Context, x wire.Lease) (wire.LeaseResult, error) {
+	return wire.LeaseResult{ID: x.ID, ExpiresAt: time.Now().Add(time.Minute)}, nil
 }
 func (c *shutdownController) Grant(_ context.Context, r wire.GrantRequest) (wire.Grant, error) {
 	close(c.granted)

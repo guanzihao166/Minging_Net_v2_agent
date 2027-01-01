@@ -84,12 +84,19 @@ func Run(ctx context.Context, c control.Config, version string) error {
 	if e = d.recover(ctx); e != nil {
 		return e
 	}
-	if previous, err := store.LoadSnapshot(); err == nil && engine.ValidateSnapshot(previous, c.ServerID) == nil {
-		if err = d.engine.Apply(previous); err != nil {
-			d.error("上次配置恢复失败，等待主控配置")
+	store.Event("start", "Agent 启动 · "+version)
+	if previous, err := store.LoadSnapshot(); err == nil {
+		previous.Restoring = true
+		if previous.ServerID == c.ServerID && engine.ValidateSnapshot(previous, c.ServerID) == nil {
+			if err = d.engine.Apply(previous); err != nil {
+				d.error("上次配置恢复失败，等待主控配置")
+			}
+
 		}
 	}
 	handler := http.NewServeMux()
+	handler.HandleFunc("GET /v1/connections", d.connections)
+	handler.HandleFunc("POST /v1/disconnect", d.disconnect)
 	handler.HandleFunc("PUT /v1/config", d.apply)
 	handler.HandleFunc("POST /v1/reality/probe", d.realityProbe)
 	handler.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +110,7 @@ func Run(ctx context.Context, c control.Config, version string) error {
 	defer listener.Close()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(tls.NewListener(listener, server.TLSConfig)) }()
+	go d.runOperations(ctx)
 	enrolled := false
 	configTick := time.NewTicker(15 * time.Second)
 	defer configTick.Stop()
@@ -117,6 +125,9 @@ func Run(ctx context.Context, c control.Config, version string) error {
 		if !enrolled {
 			e := client.Do(job, "POST", "/api/agent/enroll", map[string]string{"certificate_pin": pin, "version": version}, nil)
 			if e != nil {
+				if ctx.Err() == nil {
+					d.tracker.ControlFailure(e)
+				}
 				d.error("控制器登记失败")
 				return
 			}
@@ -124,14 +135,19 @@ func Run(ctx context.Context, c control.Config, version string) error {
 		}
 		var snapshot wire.Snapshot
 		if e := client.Do(job, "GET", "/api/agent/config", nil, &snapshot); e != nil {
+			if ctx.Err() == nil {
+				d.tracker.ControlFailure(e)
+			}
 			d.error("控制器配置拉取失败")
 			return
 		}
 		if e = engine.ValidateSnapshot(snapshot, c.ServerID); e != nil {
+			d.tracker.ControlFailure(e)
 			d.error("控制器配置已过期或版本不符")
 			return
 		}
 		if e = d.engine.Apply(snapshot); e != nil {
+			d.tracker.ControlFailure(e)
 			d.error("协议配置应用失败，已尝试恢复上一版本")
 			return
 		}
@@ -158,14 +174,14 @@ func Run(ctx context.Context, c control.Config, version string) error {
 			return nil
 		case <-configTick.C:
 			syncConfig()
-			if err := d.recoverPending(ctx, false); err != nil {
+			if err := d.recoverPending(ctx); err != nil {
 				d.error("中断计量核对暂未完成")
 			}
 		case <-reportTick.C:
 			d.report(ctx)
 		case <-watchTick.C:
 			s := d.engine.Snapshot()
-			if !s.ValidUntil.IsZero() && !s.ValidUntil.After(time.Now()) {
+			if !s.ValidUntil.IsZero() && !s.Deadline().After(time.Now()) {
 				d.tracker.CloseInbound(0)
 			}
 		}
@@ -199,6 +215,7 @@ func (d *Daemon) error(message string) {
 	d.lastError = message
 	d.mu.Unlock()
 	if changed && message != "" {
+		d.store.Event("warning", message)
 		slog.Warn(message)
 	}
 }
@@ -284,27 +301,51 @@ func (d *Daemon) realityProbe(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	json.NewEncoder(w).Encode(map[string]any{"results": realityprobe.Probe(ctx, input.Targets, false)})
 }
-func (d *Daemon) recover(ctx context.Context) error { return d.recoverPending(ctx, true) }
-func (d *Daemon) recoverPending(ctx context.Context, startup bool) error {
+func (d *Daemon) recover(_ context.Context) error {
+	entries, err := d.store.Entries()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Report.Offline != nil && entry.State == "inflight" {
+			// Only bytes already recorded as transferred survive a crash.
+			err = d.store.Settle(entry.Request.ID, 0, 0)
+		} else if entry.State == "requested" {
+			err = d.store.Abandon(entry.Request.ID)
+		} else if entry.State == "inflight" {
+			entry.State = "uncertain"
+			err = d.store.Put(entry)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) recoverPending(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
 	entries, e := d.store.Entries()
 	if e != nil {
 		return e
 	}
 	processed := 0
 	for _, entry := range entries {
-		if !startup && (processed >= 100 || entry.UpdatedAt.After(time.Now().Add(-30*time.Second)) || (entry.State != "abandoned" && entry.State != "uncertain")) {
-			continue
+		if processed >= 100 {
+			break
 		}
-		if entry.State == "settled" {
+		if entry.Report.Offline != nil || entry.UpdatedAt.After(time.Now().Add(-30*time.Second)) || (entry.State != "abandoned" && entry.State != "uncertain") {
 			continue
 		}
 		processed++
-		job, cancel := context.WithTimeout(ctx, 10*time.Second)
-		grant, err := d.client.GrantStatus(job, entry.Request.ID)
-		cancel()
+		grant, err := d.client.GrantStatus(ctx, entry.Request.ID)
 		if err != nil {
 			var remote control.Error
 			if errors.As(err, &remote) && remote.Status == 404 {
+				if entry.Report.Upload+entry.Report.Download > 0 {
+					continue
+				}
 				if e = d.store.Drop(entry.Request.ID); e != nil {
 					return e
 				}
@@ -370,7 +411,10 @@ func (d *Daemon) report(ctx context.Context) {
 	}
 	job, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if e = d.client.DoRaw(job, "POST", "/api/agent/report", raw, nil); e == nil {
+	var ack struct {
+		OK bool `json:"ok"`
+	}
+	if e = d.client.DoRaw(job, "POST", "/api/agent/report", raw, &ack); e == nil && ack.OK {
 		if e = d.store.AckReport(raw); e != nil {
 			d.error("计量确认写入失败")
 		} else if e = d.writeStatus(report.Healthy); e != nil {

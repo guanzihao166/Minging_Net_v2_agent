@@ -11,8 +11,10 @@ import (
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"golang.org/x/time/rate"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -26,40 +28,60 @@ type Controller interface {
 	Grant(context.Context, wire.GrantRequest) (wire.Grant, error)
 }
 type Tracker struct {
+	websiteMu     sync.Mutex
+	websiteEvents map[string]wire.WebsiteEvent
+	blocked       atomic.Bool
+	outage        atomic.Bool
+	denied        map[offlineSubject]bool
+	generation    uint64
+	until         time.Time
 	mu            sync.RWMutex
 	ctx           context.Context
 	client        Controller
 	store         *journal.Store
 	snapshot      wire.Snapshot
 	flows         map[string]*flow
-	failed        atomic.Bool
-	stopping      atomic.Bool
-	workMu        sync.Mutex
-	work          sync.WaitGroup
-	websiteMu     sync.Mutex
-	websiteEvents map[string]wire.WebsiteEvent
+	allowances    map[offlineSubject]wire.OfflineAllowance
+	offlineRates  map[int64]*rate.Limiter
+
+	failed   atomic.Bool
+	stopping atomic.Bool
+	workMu   sync.Mutex
+	work     sync.WaitGroup
 }
+
+type offlineSubject struct {
+	inbound, user, epoch int64
+}
+
 type flow struct {
-	tracker        *Tracker
-	ctx            context.Context
-	cancel         context.CancelFunc
-	lease          wire.Lease
-	until          atomic.Int64
-	closer         io.Closer
-	once           sync.Once
-	creditMu       sync.Mutex
-	credits        []*credit
-	tickets        map[string]creditTicket
-	fetching       bool
-	fetchDone      chan struct{}
-	fetchErr       error
-	creditSize     int64
-	creditMax      int64
-	ticketSequence uint64
+	uploaded, downloaded atomic.Int64
+	sampleMu             sync.Mutex
+	sampleAt             time.Time
+	sampleBytes, bps     int64
+	started              time.Time
+	tracker              *Tracker
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	lease                wire.Lease
+	leaseMu              sync.Mutex
+	remoteLeaseID        string // Protected by leaseMu; the local flow ID never changes.
+	until                atomic.Int64
+	closer               io.Closer
+	once                 sync.Once
+	creditMu             sync.Mutex
+	credits              []*credit
+	tickets              map[string]creditTicket
+	fetching             bool
+	fetchDone            chan struct{}
+	fetchErr             error
+	creditSize           int64
+	creditMax            int64
+	ticketSequence       uint64
 }
 
 func New(ctx context.Context, c Controller, s *journal.Store) *Tracker {
-	return &Tracker{ctx: ctx, client: c, store: s, flows: map[string]*flow{}, websiteEvents: make(map[string]wire.WebsiteEvent)}
+	return &Tracker{ctx: ctx, websiteEvents: make(map[string]wire.WebsiteEvent), denied: map[offlineSubject]bool{}, client: c, store: s, flows: map[string]*flow{}, offlineRates: map[int64]*rate.Limiter{}}
 }
 func (t *Tracker) begin() bool {
 	t.workMu.Lock()
@@ -79,24 +101,70 @@ func (t *Tracker) Stop() {
 	t.CloseInbound(0)
 	t.work.Wait()
 }
-func (t *Tracker) Update(s wire.Snapshot) { t.mu.Lock(); t.snapshot = s; t.mu.Unlock() }
-func (t *Tracker) active(iid, uid, epoch int64) bool {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	if t.stopping.Load() || t.failed.Load() || !t.snapshot.ValidUntil.After(time.Now()) {
-		return false
+func (t *Tracker) Update(s wire.Snapshot) {
+	allowances := make(map[offlineSubject]wire.OfflineAllowance, len(s.Offline))
+	rates := make(map[int64]*rate.Limiter)
+	var revoked []*flow
+	t.mu.Lock()
+	for _, a := range s.Offline {
+		allowances[offlineSubject{a.InboundID, a.UserID, a.Epoch}] = a
+		if limiter := t.offlineRates[a.UserID]; limiter != nil {
+			rates[a.UserID] = limiter
+		}
 	}
-	for _, i := range t.snapshot.Inbounds {
-		if i.ID == iid {
-			for _, u := range i.Users {
-				if u.ID == uid && u.Epoch == epoch && u.ExpiresAt.After(time.Now()) {
-					return true
-				}
+	t.snapshot, t.allowances, t.offlineRates = s, allowances, rates
+	t.until = s.Deadline()
+	t.generation = s.Generation
+	if s.Restoring && t.store != nil {
+		t.restoreLocked()
+	}
+	if s.Generation == 0 && !s.Restoring {
+		t.denied = make(map[offlineSubject]bool)
+		t.blocked.Store(false)
+
+		if t.outage.Swap(false) {
+			t.store.Event("online", "主控已恢复，正在同步离线用量")
+		}
+	}
+	for _, f := range t.flows {
+		if _, ok := t.cachedUserLocked(f.lease); !ok {
+			revoked = append(revoked, f)
+		}
+	}
+	t.mu.Unlock()
+	for _, f := range revoked {
+		f.close()
+	}
+}
+
+func (t *Tracker) cachedUserLocked(lease wire.Lease) (wire.User, bool) {
+	if t.stopping.Load() || t.failed.Load() || t.blocked.Load() || !t.until.After(time.Now()) {
+		return wire.User{}, false
+	}
+	now := time.Now()
+	for _, in := range t.snapshot.Inbounds {
+		if in.ID != lease.InboundID {
+			continue
+		}
+		for _, u := range in.Users {
+			if u.ID == lease.UserID && u.Epoch == lease.Epoch && u.ExpiresAt.After(now) {
+				return u, true
 			}
 		}
 	}
-	return false
+	return wire.User{}, false
 }
+
+func (f *flow) active() bool {
+	if f.ctx.Err() != nil {
+		return false
+	}
+	f.tracker.mu.RLock()
+	defer f.tracker.mu.RUnlock()
+	_, ok := f.tracker.cachedUserLocked(f.lease)
+	return ok
+}
+
 func (t *Tracker) lookup(inbound, user string, source netip.Addr) (int64, wire.User, bool) {
 	iid, e := strconv.ParseInt(strings.TrimPrefix(inbound, "inbound-"), 10, 64)
 	if e != nil || !strings.HasPrefix(inbound, "inbound-") {
@@ -104,7 +172,7 @@ func (t *Tracker) lookup(inbound, user string, source netip.Addr) (int64, wire.U
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if t.stopping.Load() || t.failed.Load() || !t.snapshot.ValidUntil.After(time.Now()) {
+	if t.stopping.Load() || t.failed.Load() || t.blocked.Load() || !t.until.After(time.Now()) {
 		return 0, wire.User{}, false
 	}
 	for _, i := range t.snapshot.Inbounds {
@@ -144,55 +212,192 @@ func (t *Tracker) admitUser(ctx context.Context, c io.Closer, inbound, user stri
 	if source.IsValid() {
 		lease.SourceIP = source.Unmap().String()
 	}
-	reply, e := t.client.Lease(ctx, lease)
-	if e != nil {
+	reply, e := t.requestLease(ctx, lease)
+	offline := e != nil && control.Unavailable(e)
+	if err := ctx.Err(); err != nil {
+		cancel()
+		return nil, err
+	}
+	if e != nil && !offline {
 		cancel()
 		return nil, e
 	}
-	f := &flow{tracker: t, ctx: ctx, cancel: cancel, lease: lease, closer: c, tickets: map[string]creditTicket{}}
+	f := &flow{started: time.Now(), tracker: t, ctx: ctx, cancel: cancel, lease: lease, remoteLeaseID: lease.ID, closer: c, tickets: map[string]creditTicket{}}
 	f.creditMax = min(int64(1048576), max(int64(65536), int64(u.SpeedMbps)*125000/5))
 	f.creditSize = 4096
-	f.until.Store(reply.ExpiresAt.Add(-time.Second).UnixNano())
-	if !t.active(iid, u.ID, u.Epoch) {
-		f.close()
-		return nil, errors.New("configuration changed")
+	if !offline {
+		f.until.Store(reply.ExpiresAt.Add(-time.Second).UnixNano())
 	}
 	t.mu.Lock()
-	if t.stopping.Load() {
+	current, active := t.cachedUserLocked(lease)
+	if !active || (offline && !t.offlineAdmissionLocked(lease, current.MaxConnections)) {
 		t.mu.Unlock()
+		if offline {
+			cancel()
+			return nil, errors.New("cached connection admission denied")
+		}
 		f.close()
-		return nil, net.ErrClosed
+		return nil, errors.New("configuration changed")
 	}
 	t.flows[id] = f
 	t.mu.Unlock()
 	go f.keepAlive()
 	return f, nil
 }
+
+func (t *Tracker) controllerDown() bool {
+	return t.outage.Load()
+}
+
+func (t *Tracker) noteOutage() {
+
+	if !t.outage.Swap(true) {
+		t.store.Event("offline", "主控暂时不可达，按缓存策略计量")
+	}
+}
+
+func (t *Tracker) requestLease(ctx context.Context, lease wire.Lease) (wire.LeaseResult, error) {
+	if t.controllerDown() {
+		return wire.LeaseResult{}, control.ErrUnavailable
+	}
+	job, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	reply, err := t.client.Lease(job, lease)
+	if err != nil {
+		t.markDenial(lease, err)
+		if control.Unavailable(err) && ctx.Err() == nil {
+			t.noteOutage()
+		}
+		return reply, err
+	}
+	if reply.ID != lease.ID || !reply.ExpiresAt.After(time.Now()) {
+		return reply, errors.New("invalid lease response")
+	}
+	return reply, nil
+}
+
+func (f *flow) renewLease(force bool) (string, error) {
+	f.leaseMu.Lock()
+	defer f.leaseMu.Unlock()
+	if !force && time.Now().UnixNano() < f.until.Load() {
+		return f.remoteLeaseID, nil
+	}
+	l := f.lease
+	l.ID = f.remoteLeaseID
+	reply, err := f.tracker.requestLease(f.ctx, l)
+	var remote control.Error
+	if errors.As(err, &remote) && remote.Status == http.StatusConflict && remote.Code == "lease_reopen_required" {
+		id, e := control.RandomID()
+		if e != nil {
+			return "", e
+		}
+		// A new ID goes through the controller's current entitlement and
+		// source-IP checks. An explicitly closed lease never takes this path.
+		f.remoteLeaseID, l.ID = id, id
+		reply, err = f.tracker.requestLease(f.ctx, l)
+	}
+	if err != nil {
+		f.until.Store(0)
+		return "", err
+	}
+	f.until.Store(reply.ExpiresAt.Add(-time.Second).UnixNano())
+	return f.remoteLeaseID, nil
+}
+
 func (f *flow) keepAlive() {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
+	defer f.close()
 	for {
 		select {
 		case <-f.ctx.Done():
-			f.close()
 			return
 		case <-tick.C:
-			if !f.tracker.active(f.lease.InboundID, f.lease.UserID, f.lease.Epoch) || time.Now().UnixNano() >= f.until.Load() {
-				f.close()
+			if !f.active() {
 				return
 			}
-			ctx, cancel := context.WithTimeout(f.ctx, 4*time.Second)
-			res, e := f.tracker.client.Lease(ctx, f.lease)
-			cancel()
-			if e == nil {
-				f.until.Store(res.ExpiresAt.Add(-time.Second).UnixNano())
-			} else {
-				f.close()
+			if _, err := f.renewLease(true); err != nil && (!control.Unavailable(err) || !f.canContinue()) {
 				return
 			}
 		}
 	}
 }
+
+func (t *Tracker) offlineAdmissionLocked(lease wire.Lease, limit int) bool {
+	k := offlineSubject{lease.InboundID, lease.UserID, lease.Epoch}
+	if _, ok := t.allowances[k]; !ok || !t.snapshot.AcceptNew || t.denied[k] || limit < 1 {
+		return false
+	}
+	a := t.allowances[k]
+	a.Generation = t.generation
+	a.Limit = t.snapshot.OfflineBytes
+	if !t.store.Available(a) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, f := range t.flows {
+		if f.lease.UserID == lease.UserID {
+			seen[sourceKey(f.lease)] = true
+		}
+	}
+	return seen[sourceKey(lease)] || len(seen) < limit
+}
+
+func sourceKey(lease wire.Lease) string {
+	if lease.SourceIP != "" {
+		return lease.SourceIP
+	}
+	return "legacy:" + lease.ID
+}
+
+func (f *flow) reserveOffline(n int) (wire.Grant, error) {
+	t := f.tracker
+	t.mu.Lock()
+	u, active := t.cachedUserLocked(f.lease)
+	a, allowed := t.allowances[offlineSubject{f.lease.InboundID, f.lease.UserID, f.lease.Epoch}]
+	if !active || !allowed || u.SpeedMbps < 1 {
+		t.mu.Unlock()
+		return wire.Grant{}, errors.New("no current cached usage allowance")
+	}
+	bytesPerSecond := int64(u.SpeedMbps) * 125000
+	burst := int(min(int64(1<<20), max(int64(65536), bytesPerSecond/5)))
+	limiter := t.offlineRates[u.ID]
+	if limiter == nil {
+		limiter = rate.NewLimiter(rate.Limit(bytesPerSecond), burst)
+		t.offlineRates[u.ID] = limiter
+	} else if limiter.Limit() != rate.Limit(bytesPerSecond) {
+		limiter.SetLimit(rate.Limit(bytesPerSecond))
+		limiter.SetBurst(burst)
+	}
+	t.mu.Unlock()
+	if err := limiter.WaitN(f.ctx, min(n, burst)); err != nil {
+		return wire.Grant{}, err
+	}
+	id, err := control.RandomID()
+	if err != nil {
+		return wire.Grant{}, err
+	}
+	t.mu.RLock()
+	u, active = t.cachedUserLocked(f.lease)
+	a, allowed = t.allowances[offlineSubject{f.lease.InboundID, f.lease.UserID, f.lease.Epoch}]
+	if f.ctx.Err() != nil || !active || !allowed || t.denied[offlineSubject{f.lease.InboundID, f.lease.UserID, f.lease.Epoch}] {
+		t.mu.RUnlock()
+		return wire.Grant{}, errors.New("cached entitlement is inactive")
+	}
+	a.Generation = t.generation
+	a.Limit = t.snapshot.OfflineBytes
+	expiry := u.ExpiresAt
+	if t.until.Before(expiry) {
+		expiry = t.until
+	}
+	g, err := t.store.ReserveOffline(wire.GrantRequest{ID: id, LeaseID: f.lease.ID, InboundID: f.lease.InboundID, UserID: u.ID, Epoch: u.Epoch, Bytes: int64(min(n, burst))}, a, expiry)
+	t.mu.RUnlock()
+	if err != nil && !errors.Is(err, journal.ErrOfflineBudget) {
+		t.failed.Store(true)
+	}
+	return g, err
+}
+
 func (f *flow) close() {
 	f.once.Do(func() {
 		f.cancel()
@@ -202,10 +407,16 @@ func (f *flow) close() {
 		t.mu.Lock()
 		delete(t.flows, f.lease.ID)
 		t.mu.Unlock()
+		if t.controllerDown() {
+			return
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
+			f.leaseMu.Lock()
 			l := f.lease
+			l.ID = f.remoteLeaseID
+			f.leaseMu.Unlock()
 			l.Close = true
 			t.client.Lease(ctx, l)
 		}()
@@ -232,11 +443,7 @@ func (t *Tracker) Connections() []wire.UserConnections {
 		if ips[f.lease.UserID] == nil {
 			ips[f.lease.UserID] = map[string]bool{}
 		}
-		key := f.lease.SourceIP
-		if key == "" {
-			key = "legacy:" + f.lease.ID
-		}
-		ips[f.lease.UserID][key] = true
+		ips[f.lease.UserID][sourceKey(f.lease)] = true
 	}
 	out := []wire.UserConnections{}
 	for id, addresses := range ips {
@@ -281,23 +488,34 @@ func (x *Flow) Close() { x.f.close() }
 
 // Context is cancelled when the lease ends.
 func (x *Flow) Context() context.Context { return x.f.ctx }
-func (f *flow) fetchGrant(n int) (result wire.Grant, failure error) {
+func (f *flow) fetchGrant(n int) (wire.Grant, error) {
 	t := f.tracker
-	if n < 1 || n > 1048576 || !t.active(f.lease.InboundID, f.lease.UserID, f.lease.Epoch) || time.Now().UnixNano() >= f.until.Load() {
+	if n < 1 || n > 1048576 || !f.active() {
 		return wire.Grant{}, errors.New("lease inactive")
+	}
+	if t.controllerDown() {
+		return f.reserveOffline(n)
+	}
+	leaseID, err := f.renewLease(false)
+	if err != nil {
+		if control.Unavailable(err) && f.ctx.Err() == nil {
+			return f.reserveOffline(n)
+		}
+		return wire.Grant{}, err
 	}
 	id, e := control.RandomID()
 	if e != nil {
 		return wire.Grant{}, e
 	}
-	req := wire.GrantRequest{ID: id, LeaseID: f.lease.ID, UserID: f.lease.UserID, InboundID: f.lease.InboundID, Epoch: f.lease.Epoch, Bytes: int64(n)}
+	req := wire.GrantRequest{ID: id, LeaseID: leaseID, UserID: f.lease.UserID, InboundID: f.lease.InboundID, Epoch: f.lease.Epoch, Bytes: int64(n)}
 	entry := journal.Entry{Request: req, State: "requested"}
 	if e = t.store.Put(entry); e != nil {
 		t.failed.Store(true)
 		return wire.Grant{}, e
 	}
+	pending := true
 	defer func() {
-		if failure != nil {
+		if pending {
 			if err := t.store.Abandon(id); err != nil {
 				t.failed.Store(true)
 			}
@@ -306,9 +524,20 @@ func (f *flow) fetchGrant(n int) (result wire.Grant, failure error) {
 	deadline := time.Now().Add(10 * time.Second)
 	var g wire.Grant
 	for {
-		g, e = t.client.Grant(f.ctx, req)
+		job, cancel := context.WithDeadline(f.ctx, deadline)
+		g, e = t.client.Grant(job, req)
+		cancel()
 		if e == nil {
 			break
+		}
+		if f.ctx.Err() != nil {
+			return g, f.ctx.Err()
+		}
+		t.markDenial(f.lease, e)
+		if control.Unavailable(e) {
+			t.noteOutage()
+			f.until.Store(0)
+			return f.reserveOffline(n)
 		}
 		var remote control.Error
 		if errors.As(e, &remote) {
@@ -316,6 +545,9 @@ func (f *flow) fetchGrant(n int) (result wire.Grant, failure error) {
 				timer := time.NewTimer(remote.Wait)
 				select {
 				case <-timer.C:
+					if t.controllerDown() {
+						return g, e
+					}
 					continue
 				case <-f.ctx.Done():
 					timer.Stop()
@@ -323,22 +555,15 @@ func (f *flow) fetchGrant(n int) (result wire.Grant, failure error) {
 				}
 			}
 			if remote.Status == 400 || remote.Status == 401 || remote.Status == 403 {
-				t.store.Drop(id)
+				if err := t.store.Drop(id); err != nil {
+					t.failed.Store(true)
+					return g, err
+				}
 			}
-			return g, e
 		}
-		if time.Now().After(deadline) || f.ctx.Err() != nil {
-			return g, e
-		}
-		timer := time.NewTimer(150 * time.Millisecond)
-		select {
-		case <-timer.C:
-		case <-f.ctx.Done():
-			timer.Stop()
-			return g, f.ctx.Err()
-		}
+		return g, e
 	}
-	if g.ID != id || g.Bytes < 1 || g.Bytes > int64(n) {
+	if g.ID != id || g.Bytes < 1 || g.Bytes > int64(n) || g.ExpiresAt.IsZero() {
 		return g, errors.New("invalid grant response")
 	}
 	entry.Grant = g
@@ -347,12 +572,17 @@ func (f *flow) fetchGrant(n int) (result wire.Grant, failure error) {
 		t.failed.Store(true)
 		return g, e
 	}
+	pending = false
 	if !g.ExpiresAt.Add(-200 * time.Millisecond).After(time.Now()) {
-		t.store.Settle(id, 0, 0)
+		if err := t.store.Settle(id, 0, 0); err != nil {
+			t.failed.Store(true)
+			return g, err
+		}
 		return g, errors.New("grant expired in transit")
 	}
 	return g, nil
 }
+
 func (t *Tracker) RoutedConnection(ctx context.Context, c net.Conn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
 	// Transfer the core's handshake cache before copy/close goroutines start.
 	var cached []byte

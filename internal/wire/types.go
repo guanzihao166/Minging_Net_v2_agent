@@ -98,14 +98,52 @@ type Inbound struct {
 	Users      []User       `json:"users"`
 }
 type Snapshot struct {
-	ProtocolVersion int            `json:"protocol_version"`
-	ServerID        int64          `json:"server_id"`
-	Revision        string         `json:"revision"`
-	IssuedAt        time.Time      `json:"issued_at"`
-	ValidUntil      time.Time      `json:"valid_until"`
-	Inbounds        []Inbound      `json:"inbounds"`
-	WebsitePolicy   *WebsitePolicy `json:"website_policy,omitempty"`
+	Restoring       bool               `json:"-"`
+	Offline         []OfflineAllowance `json:"offline,omitempty"`
+	AcceptNew       bool               `json:"offline_accept_new,omitempty"`
+	OfflineHours    int                `json:"offline_hours,omitempty"`
+	OfflineBytes    int64              `json:"offline_bytes,omitempty"`
+	RenewedUntil    time.Time          `json:"renewed_until,omitzero"`
+	Generation      uint64             `json:"offline_generation,omitempty"`
+	ProtocolVersion int                `json:"protocol_version"`
+	ServerID        int64              `json:"server_id"`
+	Revision        string             `json:"revision"`
+	IssuedAt        time.Time          `json:"issued_at"`
+	ValidUntil      time.Time          `json:"valid_until"`
+	Inbounds        []Inbound          `json:"inbounds"`
+	WebsitePolicy   *WebsitePolicy     `json:"website_policy,omitempty"`
 }
+
+func (s Snapshot) Deadline() time.Time {
+	if s.OfflineHours < 1 || s.OfflineHours > 720 || s.OfflineBytes < 1 || s.OfflineBytes > 10000<<30 || s.IssuedAt.IsZero() {
+		return s.ValidUntil
+	}
+	end := s.IssuedAt.Add(time.Duration(s.OfflineHours) * time.Hour)
+	if s.Generation > 0 && s.RenewedUntil.After(end) {
+		end = s.RenewedUntil
+	}
+	return end
+}
+
+// OfflineAllowance is a controller-signed budget for one cached entitlement.
+type OfflineAllowance struct {
+	Limit          int64  `json:"-"`
+	Generation     uint64 `json:"-"`
+	InboundID      int64  `json:"inbound_id"`
+	UserID         int64  `json:"user_id"`
+	Epoch          int64  `json:"epoch"`
+	MaxBilledBytes int64  `json:"max_billed_bytes"`
+	Multiplier     int64  `json:"multiplier"`
+	Proof          string `json:"proof"`
+}
+
+// OfflineUsage records when a local credit was issued and the cached right
+// under which it was used. Its proof and timestamp travel unchanged on retry.
+type OfflineUsage struct {
+	At    time.Time `json:"at"`
+	Proof string    `json:"proof"`
+}
+
 type Lease struct {
 	ID        string `json:"id"`
 	UserID    int64  `json:"user_id"`
@@ -133,10 +171,11 @@ type Grant struct {
 	Closed    bool      `json:"closed,omitempty"`
 }
 type GrantReport struct {
-	ID       string `json:"id"`
-	Upload   int64  `json:"upload_bytes"`
-	Download int64  `json:"download_bytes"`
-	Closed   bool   `json:"closed"`
+	Offline  *OfflineUsage `json:"offline,omitempty"`
+	ID       string        `json:"id"`
+	Upload   int64         `json:"upload_bytes"`
+	Download int64         `json:"download_bytes"`
+	Closed   bool          `json:"closed"`
 }
 type Metrics struct {
 	UploadBPS     int64   `json:"upload_bps"`

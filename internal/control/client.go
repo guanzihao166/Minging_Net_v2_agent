@@ -91,9 +91,32 @@ type Client struct {
 type Error struct {
 	Status int
 	Wait   time.Duration
+	Code   string
 }
 
 func (e Error) Error() string { return fmt.Sprintf("controller rejected request (HTTP %d)", e.Status) }
+
+var (
+	ErrUnavailable       = errors.New("controller connection failed")
+	errControllerAddress = errors.New("controller address is outside the configured allowlist")
+)
+
+// Unavailable covers a network outage or a temporary service failure. HTTP
+// denials, rate limits, invalid replies and TLS authentication failures keep
+// their normal meaning.
+func Unavailable(err error) bool {
+	if errors.Is(err, ErrUnavailable) {
+		return true
+	}
+	var remote Error
+	if errors.As(err, &remote) {
+		switch remote.Status {
+		case 500, 502, 503, 504:
+			return true
+		}
+	}
+	return false
+}
 func New(c Config) (*Client, error) {
 	if e := c.Validate(); e != nil {
 		return nil, e
@@ -118,6 +141,7 @@ func New(c Config) (*Client, error) {
 		if e != nil {
 			return nil, e
 		}
+		var lastDialError error
 		for _, ip := range ips {
 			allowed := false
 			for _, p := range prefixes {
@@ -130,9 +154,13 @@ func New(c Config) (*Client, error) {
 				if err == nil {
 					return conn, nil
 				}
+				lastDialError = err
 			}
 		}
-		return nil, errors.New("controller address is outside the configured allowlist")
+		if lastDialError != nil {
+			return nil, lastDialError
+		}
+		return nil, errControllerAddress
 	}}
 	return &Client{Config: c, HTTP: &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
@@ -168,25 +196,37 @@ func (c *Client) DoRaw(ctx context.Context, method, path string, raw []byte, out
 	if c.Config.ControllerHost != "" {
 		req.Host = c.Config.ControllerHost
 	}
+	req.Header.Set("X-Mnet-Offline", "1")
 	req.Header.Set("X-Mnet-Server", fmt.Sprint(c.Config.ServerID))
 	req.Header.Set("X-Mnet-Time", stamp)
 	req.Header.Set("X-Mnet-Nonce", nonce)
 	req.Header.Set("X-Mnet-Signature", wire.Signature(c.Config.Token, method, path, stamp, nonce, raw))
 	res, e := c.HTTP.Do(req)
 	if e != nil {
-		return errors.New("controller connection failed")
+		var verification *tls.CertificateVerificationError
+		if errors.As(e, &verification) || errors.Is(e, errControllerAddress) {
+			return e
+		}
+		if transportOutage(e) {
+			return ErrUnavailable
+		}
+		return e
 	}
 	defer res.Body.Close()
 	body, e := io.ReadAll(io.LimitReader(res.Body, 16<<20))
-	if e != nil {
+	if e != nil && res.StatusCode == 200 {
+		if transportOutage(e) {
+			return ErrUnavailable
+		}
 		return e
 	}
 	if res.StatusCode != 200 {
 		var problem struct {
-			Wait int `json:"retry_after_ms"`
+			Wait int    `json:"retry_after_ms"`
+			Code string `json:"code"`
 		}
 		json.Unmarshal(body, &problem)
-		return Error{res.StatusCode, time.Duration(max(20, min(2000, problem.Wait))) * time.Millisecond}
+		return Error{Status: res.StatusCode, Wait: time.Duration(max(20, min(2000, problem.Wait))) * time.Millisecond, Code: problem.Code}
 	}
 	if output != nil {
 		if e = json.Unmarshal(body, output); e != nil {
@@ -212,4 +252,14 @@ func (c *Client) GrantStatus(ctx context.Context, id string) (wire.Grant, error)
 	}
 	e := c.Do(ctx, "GET", "/api/agent/grants/"+id, nil, &out)
 	return out, e
+}
+
+func transportOutage(err error) bool {
+	var op *net.OpError
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	if errors.Is(err, context.Canceled) || errors.Is(err, errControllerAddress) || errors.As(err, &cert) {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &dns) || errors.As(err, &op) && (op.Op == "dial" || op.Op == "read" || op.Op == "write")
 }

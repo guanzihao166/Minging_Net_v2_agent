@@ -206,8 +206,21 @@ func build(in wire.Inbound, tlsDirectory string, inspect bool) ([]byte, error) {
 	return json.Marshal(result)
 }
 func ValidateSnapshot(s wire.Snapshot, id int64) error {
-	if s.ProtocolVersion != wire.ProtocolVersion || s.ServerID != id || len(s.Revision) != 64 || len(s.Inbounds) > 1000 || s.IssuedAt.After(time.Now().Add(30*time.Second)) || !s.ValidUntil.After(time.Now()) || s.ValidUntil.Sub(s.IssuedAt) > 2*time.Minute {
+	if s.ProtocolVersion != wire.ProtocolVersion || s.ServerID != id || len(s.Revision) != 64 || len(s.Inbounds) > 1000 || s.IssuedAt.After(time.Now().Add(30*time.Second)) || (!s.ValidUntil.After(time.Now()) && !(s.Restoring && s.OfflineHours > 0 && s.OfflineHours <= 720 && len(s.Offline) > 0)) || s.ValidUntil.Sub(s.IssuedAt) > 2*time.Minute {
 		return fmt.Errorf("invalid or expired configuration")
+	}
+	if !s.Restoring && (s.Generation != 0 || !s.RenewedUntil.IsZero()) {
+		return fmt.Errorf("unexpected local renewal")
+	}
+	if s.OfflineHours != 0 || s.OfflineBytes != 0 || len(s.Offline) > 0 {
+		if s.OfflineHours < 1 || s.OfflineHours > 720 || s.OfflineBytes < 1 || s.OfflineBytes > 10000<<30 || s.IssuedAt.IsZero() {
+			return fmt.Errorf("invalid offline policy")
+		}
+		for _, a := range s.Offline {
+			if a.Epoch < 1 || a.UserID < 1 || a.InboundID < 1 || a.MaxBilledBytes < 0 || a.Multiplier < 0 || a.Multiplier > 10000 || len(a.Proof) == 0 || len(a.Proof) > 2048 {
+				return fmt.Errorf("invalid offline entitlement")
+			}
+		}
 	}
 	ports := map[int]bool{}
 	if p := s.WebsitePolicy; p != nil {
