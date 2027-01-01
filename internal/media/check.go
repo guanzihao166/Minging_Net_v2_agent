@@ -218,6 +218,9 @@ func fetch(ctx context.Context, client *http.Client, method, target, stage strin
 		return s
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if mediaType, _, _ := strings.Cut(ct, ";"); target == raiMetadataURL && strings.TrimSpace(mediaType) == "video/mp4" {
+		return raiMetadata(s, resp)
+	}
 	if strings.HasPrefix(ct, "video/") || strings.HasPrefix(ct, "audio/") {
 		s.reason = "content"
 		return s

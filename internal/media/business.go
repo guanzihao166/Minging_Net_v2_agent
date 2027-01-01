@@ -145,6 +145,9 @@ func providerSignal(c check, s sample) Result {
 			}
 			positive = status == "0"
 		case "TVer":
+			if scalar(doc, "geoblocked") == "true" {
+				return s.deny("")
+			}
 			if code == "403" {
 				return s.result("no", "", "refused")
 			}

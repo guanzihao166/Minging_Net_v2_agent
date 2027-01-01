@@ -139,42 +139,6 @@ var titles = map[string]string{
 	"DiscoveryPlus": "discovery", "DiscoveryPlusUK": "discovery", "ESPNPlus": "espn", "4GTV": "4gtv", "TV360": "tv360", "TrueID": "trueid", "SetantaSports": "setanta", "MathsSpot": "mathsspot", "videoland": "videoland", "NPO_Start_Plus": "npo", "HuluUS": "hulu", "Starz": "starz",
 }
 
-func publicPage(c check, s sample) Result {
-	if s.status != 200 {
-		return s.missing()
-	}
-	title := strings.ToLower(captureText(s.text, `(?is)<title(?:\s[^>]*)?>([^<]{1,512})</title>`))
-	if c.ID == "MathsSpot" && strings.Contains(title, "now.gg mobile cloud") {
-		return s.result("page", "", "moved")
-	}
-	if c.ID == "TVer" && strings.Contains(s.text, `id="__NEXT_DATA__"`) && strings.Contains(s.text, "tver.jp") && strings.Contains(s.text, "TVer") {
-		return s.result("page", "", "public")
-	}
-	if brand := titles[c.ID]; brand != "" && strings.Contains(title, brand) {
-		return s.result("page", "", "public")
-	}
-	if s.truncated {
-		return s.missing()
-	}
-	return s.result("unknown", "", "public")
-}
-
-func publicSignal(c check, s sample) Result {
-	if r := providerSignal(c, s); r.Status != "" {
-		return r
-	}
-	if c.ID == "MaoriTV" && s.location == "www.maoriplus.co.nz" {
-		return s.result("page", "", "moved")
-	}
-	evidence := strings.ToLower(s.path + "\n" + s.location + "\n" + s.text)
-	for phrase := range strings.SplitSeq(strings.ToLower(c.Deny), ";") {
-		if phrase != "" && strings.Contains(evidence, phrase) {
-			return s.deny("")
-		}
-	}
-	return publicPage(c, s)
-}
-
 func evaluate(c check, s sample) Result {
 	// These endpoints assign opposite meanings to the same HTTP status.
 	if s.status == 500 && s.reason == "" {
@@ -439,12 +403,7 @@ func evaluate(c check, s sample) Result {
 			return s.yes("JP")
 		}
 	case "RaiPlay":
-		if strings.Contains(s.text, "no_available") {
-			return s.deny("")
-		}
-		if s.status == 200 && strings.Contains(s.text, "<url") {
-			return s.yes("")
-		}
+		return raiPlay(s)
 	case "ABCiView":
 		if strings.Contains(s.text, "unavailable outside Australia") {
 			return s.deny("")
