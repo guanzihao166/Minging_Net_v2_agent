@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/control"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/journal"
+	"github.com/guanzihao166/Minging_Net_v2_agent/internal/website"
 	"github.com/guanzihao166/Minging_Net_v2_agent/internal/wire"
 	"github.com/sagernet/sing-box/adapter"
 	tun "github.com/sagernet/sing-tun"
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +57,8 @@ type offlineSubject struct {
 }
 
 type flow struct {
+	// Guarded by tracker.mu. Keep both names only for the lifetime of this flow.
+	observed, target     string
 	uploaded, downloaded atomic.Int64
 	sampleMu             sync.Mutex
 	sampleAt             time.Time
@@ -112,6 +116,9 @@ func (t *Tracker) Update(s wire.Snapshot) {
 			rates[a.UserID] = limiter
 		}
 	}
+	policy := s.WebsitePolicy
+	old := t.snapshot.WebsitePolicy
+	recheck := policy != nil && len(policy.Rules) > 0 && (old == nil || !slices.Equal(old.Rules, policy.Rules))
 	t.snapshot, t.allowances, t.offlineRates = s, allowances, rates
 	t.until = s.Deadline()
 	t.generation = s.Generation
@@ -129,8 +136,17 @@ func (t *Tracker) Update(s wire.Snapshot) {
 	for _, f := range t.flows {
 		if _, ok := t.cachedUserLocked(f.lease); !ok {
 			revoked = append(revoked, f)
+			continue
+		}
+		if recheck && (f.observed != "" || f.target != "") {
+			// An established stream cannot accept a replacement notice page.
+			// Close it now, then let the next handshake receive the notice.
+			if _, action := website.Decide(policy, f.observed, f.target); action != "allow" {
+				revoked = append(revoked, f)
+			}
 		}
 	}
+	// close() removes the flow and settles its credits; never run it under mu.
 	t.mu.Unlock()
 	for _, f := range revoked {
 		f.close()
@@ -775,7 +791,7 @@ func (c *meteredPacket) ReadPacket(b *buf.Buffer) (M.Socksaddr, error) {
 		if e != nil {
 			return d, e
 		}
-		if !d.IsDomain() || c.WebsiteAction("", d.Fqdn, "udp") == "allow" {
+		if !d.IsDomain() || c.f.tracker.inspectWebsite(c.f.lease, "", d.Fqdn, "udp") == "allow" {
 			break
 		}
 		// A UDP association can carry datagrams to multiple destinations.

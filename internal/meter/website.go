@@ -29,6 +29,31 @@ func (t *Tracker) inspectWebsite(lease wire.Lease, observed, target, protocol st
 	t.mu.RLock()
 	policy := t.snapshot.WebsitePolicy
 	t.mu.RUnlock()
+	return t.decideWebsite(policy, lease, observed, target, protocol)
+}
+
+// bindWebsite registers both names and snapshots the policy under the same
+// lock as Update. An overlapping update either sees this flow or is seen by
+// this check. Per-datagram destinations must not replace the association name.
+func (f *flow) bindWebsite(observed, target string) *wire.WebsitePolicy {
+	observed, target = website.Domain(observed), website.Domain(target)
+	t := f.tracker
+	t.mu.Lock()
+	f.observed, f.target = observed, target
+	policy := t.snapshot.WebsitePolicy
+	t.mu.Unlock()
+	return policy
+}
+
+// BindWebsite rechecks after Xray admission, which may span a DNS lookup and
+// controller call. Initial inspection already handled the audit and notice.
+func (x *Flow) BindWebsite(observed, target string) bool {
+	policy := x.f.bindWebsite(observed, target)
+	_, action := website.Decide(policy, observed, target)
+	return action == "allow" && x.f.ctx.Err() == nil
+}
+
+func (t *Tracker) decideWebsite(policy *wire.WebsitePolicy, lease wire.Lease, observed, target, protocol string) string {
 	name, action := website.Decide(policy, observed, target)
 	if action == "page" && protocol != "http" && protocol != "tls" {
 		action = "block"
@@ -84,9 +109,9 @@ func (t *Tracker) WebsitePage() string {
 func (c *meteredConn) WebsitePage() string { return c.f.tracker.WebsitePage() }
 
 func (c *meteredConn) WebsiteAction(observed, target, protocol string) string {
-	return c.f.tracker.inspectWebsite(c.f.lease, observed, target, protocol)
+	return c.f.tracker.decideWebsite(c.f.bindWebsite(observed, target), c.f.lease, observed, target, protocol)
 }
 
 func (c *meteredPacket) WebsiteAction(observed, target, protocol string) string {
-	return c.f.tracker.inspectWebsite(c.f.lease, observed, target, protocol)
+	return c.f.tracker.decideWebsite(c.f.bindWebsite(observed, target), c.f.lease, observed, target, protocol)
 }

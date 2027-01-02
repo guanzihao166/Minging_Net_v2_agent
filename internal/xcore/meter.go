@@ -109,7 +109,8 @@ func (h *meteredOutbound) Dispatch(ctx context.Context, link *transport.Link) {
 	if ob.RouteTarget.IsValid() && ob.RouteTarget.Address.Family().IsDomain() {
 		observed = ob.RouteTarget.Address.Domain()
 	}
-	switch h.tracker.InspectWebsite(in.Tag, in.User.Email, source, observed, target.Address.String(), protocol) {
+	originalTarget := target.Address.String()
+	switch h.tracker.InspectWebsite(in.Tag, in.User.Email, source, observed, originalTarget, protocol) {
 	case "block":
 		stop.Close()
 		return
@@ -139,6 +140,9 @@ func (h *meteredOutbound) Dispatch(ctx context.Context, link *transport.Link) {
 		return
 	}
 	defer flow.Close()
+	if !flow.BindWebsite(observed, originalTarget) {
+		return
+	}
 	udp := target.Network == xnet.Network_UDP
 	reader := &meteredReader{reader: link.Reader, flow: flow, tracker: h.tracker, udp: udp, ctx: ctx, allowPrivate: h.allowPrivate, resolved: map[string]xnet.Address{}, inbound: in.Tag, user: in.User.Email, source: source}
 	writer := &meteredWriter{writer: link.Writer, flow: flow, tracker: h.tracker, udp: udp}
